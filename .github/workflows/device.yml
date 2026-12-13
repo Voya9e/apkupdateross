@@ -1,0 +1,51 @@
+name: Uptodown device test
+on:
+  push:
+    branches: [test/uptodown-b6a3c2f]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      BUILD_TAG: .uptodowntest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Build and run unit tests
+        run: gradle --continue :app:assembleDebug :app:testDebugUnitTest
+      - name: Verify debug APK
+        if: always()
+        run: |
+          apk=app/build/outputs/apk/debug/com.apkupdateross.uptodowntest-debug.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|launchable-activity)'
+          mkdir -p verified
+          cp "$apk" verified/APKUpdaterOSS-1.4.0-uptodown-debug.apk
+          cd verified
+          sha256sum *.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: APKUpdaterOSS-device
+          path: verified/
+          if-no-files-found: error
+      - name: Android lint
+        if: always()
+        run: gradle :app:lintDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checks
+          path: |
+            app/build/reports/
+            app/build/test-results/
