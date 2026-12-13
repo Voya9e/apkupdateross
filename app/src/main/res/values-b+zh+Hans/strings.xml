@@ -320,7 +320,7 @@
     <string name="backup_apk_success">已保存 %1$s 的 APK 备份</string>
     <string name="install_local_package">安装本地 APK / XAPK / APKS / APKM</string>
     <string name="install_local_package_short">安装 APK/XAPK</string>
-    <string name="local_install_confirm_title">安装本地安装包</string>
+    <string name="local_install_confirm_title">安装本地软件包</string>
     <string name="local_install_confirm_message">使用当前安装方式安装 %1$s？</string>
     <string name="local_install_failed">安装失败：%1$s</string>
     <string name="settings_background_wifi_only">仅通过 Wi-Fi 在后台检查更新</string>
@@ -378,7 +378,7 @@
     <string name="fourpda_status_signed_in">已登录（ID：%1$s）</string>
     <string name="fourpda_status_signed_out">从 4PDA 下载 APK 需要先登录</string>
     <string name="fourpda_server_test">测试 4PDA 来源</string>
-    <string name="fourpda_server_ok">4PDA 来源正常（%1$d 个主题帖，%2$d 个安装包）</string>
+    <string name="fourpda_server_ok">4PDA 来源正常（%1$d 个主题帖，%2$d 个应用包）</string>
     <string name="fourpda_server_failed">4PDA 来源不可用：%1$s</string>
     <string name="fourpda_build_preference">首选版本类型</string>
     <string name="fourpda_pref_both_ask">两者都用（每次询问）</string>
@@ -427,7 +427,7 @@
     <string name="play_error_not_purchased">付费或受限应用无法匿名从 Google Play 下载</string>
     <string name="play_error_removed">Google Play 已下架此应用或版本</string>
     <string name="play_error_no_files">Google Play 未返回可下载的 APK 文件</string>
-    <string name="fourpda_choice_parts">%1$d 个分包</string>
+    <string name="fourpda_choice_parts">%1$d 个分卷</string>
     <string name="archive_error_password_protected">不支持加密压缩包</string>
     <string name="archive_error_rar5_unsupported">不支持此版本的 RAR 压缩包</string>
     <string name="archive_error_no_apk">压缩包内没有 APK 文件</string>
