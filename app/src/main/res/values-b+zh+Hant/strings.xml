@@ -260,11 +260,11 @@
     <string name="ignored_updates">已忽略的更新</string>
     <string name="manage_ignored_updates">管理已忽略的更新</string>
     <string name="ignored_updates_empty">沒有已忽略的更新</string>
-    <string name="restore_update">還原更新</string>
+    <string name="restore_update">取消隱藏更新</string>
     <string name="clear_all">全部清除</string>
     <string name="ignored_toast">已忽略 %1$s</string>
     <string name="ignore_update_title">隱藏此更新？</string>
-    <string name="ignore_update_message">此更新將從更新清單中隱藏。你可以在設定中還原它。</string>
+    <string name="ignore_update_message">此更新將從更新清單中隱藏。你可以在設定中取消隱藏。</string>
     <string name="hide_update">隱藏更新</string>
     <string name="ignore_app_title">隱藏此應用程式的所有更新？</string>
     <string name="ignore_app_message">檢查更新時將忽略此應用程式。你可以在「應用程式」分頁或設定中取消忽略。</string>
