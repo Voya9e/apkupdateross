@@ -12,6 +12,7 @@ import com.apkupdateross.data.ui.AppUpdate
 import com.apkupdateross.data.ui.Link
 import com.apkupdateross.data.ui.ReleaseType
 import com.apkupdateross.data.ui.UptodownSource
+import com.apkupdateross.data.ui.CachedUpdateEntry
 import com.apkupdateross.prefs.Prefs
 import com.apkupdateross.util.AbiMatcher
 import com.apkupdateross.util.StoreNotFoundCache
@@ -177,7 +178,9 @@ class UptodownRepository(
                 sha256 = sha256,
                 resolveUrl = {
                     withContext(Dispatchers.IO) { loadDownloadUrl(item.appId, fileId) }
-                }
+                },
+                uptodownAppId = item.appId,
+                uptodownFileId = fileId
             ),
             sourceUrl = sourceUrl,
             releaseUrl = sourceUrl,
@@ -237,6 +240,24 @@ class UptodownRepository(
             throw error
         }
         return parseUptodownVersions(root)
+    }
+
+    internal suspend fun resolveCachedDownload(entry: CachedUpdateEntry): String = withContext(Dispatchers.IO) {
+        ensureDeviceRegistered()
+        val appId = entry.uptodownAppId
+        val fileId = entry.uptodownFileId
+        if (!appId.isNullOrBlank() && !fileId.isNullOrBlank()) {
+            return@withContext loadDownloadUrl(appId, fileId)
+        }
+        // Legacy EMPTY entries have no file identifier. Never silently select a newer release.
+        val id = resolveAppId(entry.packageName) ?: throw IOException("Refresh Uptodown updates")
+        val matches = loadVersions(id).filter {
+            it.versionCode == entry.versionCode && it.version == entry.version &&
+                (entry.linkSize <= 0 || it.size == entry.linkSize)
+        }
+        val version = selectLatestUptodownVersion(matches, Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT)
+            ?: throw IOException("Cached Uptodown version unavailable; refresh updates")
+        loadDownloadUrl(id, version.fileId)
     }
 
     private fun loadDownloadUrl(appId: String, fileId: String): String {

@@ -35,12 +35,17 @@ data class CachedUpdateEntry(
 	val sha256: String? = null,
 	val isXapk: Boolean = false,
 	val linkPartUrls: List<String> = emptyList(),
-	val downloadChoices: List<CachedDownloadChoice> = emptyList()
+	val downloadChoices: List<CachedDownloadChoice> = emptyList(),
+    val uptodownAppId: String? = null,
+    val uptodownFileId: String? = null
 )
 
 fun AppUpdate.toCachedEntry(): CachedUpdateEntry {
 	val (linkType, linkUrl, linkSize, expectedPkg, sha, isXapk, linkPartUrls) = when (val l = link) {
-		is Link.Url -> if (l.resolveUrl == null && l.requestHeaders.isEmpty()) {
+		is Link.Url -> if (source == UptodownSource && l.resolveUrl != null) {
+            // Only persist stable metadata. The download URL is short-lived.
+            LinkSnapshot("UPTODOWN", "", l.size, packageName, l.sha256, false, emptyList())
+        } else if (l.resolveUrl == null && l.requestHeaders.isEmpty()) {
 			LinkSnapshot("URL", l.link, l.size, l.expectedPackageName, l.sha256, false, l.partUrls)
 		} else {
 			LinkSnapshot("EMPTY", "", l.size, null, null, false, emptyList())
@@ -69,6 +74,8 @@ fun AppUpdate.toCachedEntry(): CachedUpdateEntry {
 		sha256 = sha,
 		isXapk = isXapk,
 		linkPartUrls = linkPartUrls,
+        uptodownAppId = (link as? Link.Url)?.uptodownAppId,
+        uptodownFileId = (link as? Link.Url)?.uptodownFileId,
 		downloadChoices = downloadChoices.map { choice ->
 			CachedDownloadChoice(
 				label = choice.label,
@@ -86,10 +93,23 @@ fun AppUpdate.toCachedEntry(): CachedUpdateEntry {
 	)
 }
 
-fun CachedUpdateEntry.toAppUpdate(): AppUpdate {
+fun CachedUpdateEntry.toAppUpdate(
+    resolveUptodown: (suspend (CachedUpdateEntry) -> String)? = null
+): AppUpdate {
 	val source = restoreSource()
 	val releaseType = runCatching { ReleaseType.valueOf(releaseTypeName) }.getOrDefault(ReleaseType.Stable)
-	val restoredLink: Link = restoreLink()
+	val restoredLink: Link = if (source == UptodownSource && resolveUptodown != null &&
+        (linkType == "UPTODOWN" || linkType == "EMPTY") && packageName.isNotBlank()) {
+        Link.Url(
+            link = sourceUrl.ifBlank { "https://www.uptodown.com/" },
+            size = linkSize,
+            expectedPackageName = packageName,
+            sha256 = sha256,
+            uptodownAppId = uptodownAppId,
+            uptodownFileId = uptodownFileId,
+            resolveUrl = { resolveUptodown(this) }
+        )
+    } else restoreLink()
 	val restoredWhatsNew = if (source == FourPdaSource) "" else whatsNew
 	val restoredChoices = downloadChoices.orEmpty().mapNotNull { c ->
 		if (c.url.isBlank()) return@mapNotNull null
