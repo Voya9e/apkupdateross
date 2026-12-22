@@ -22,11 +22,13 @@ import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.github.g00fy2.versioncompare.Version
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -60,22 +62,19 @@ class UptodownRepository(
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
-    suspend fun updates(apps: List<AppInstalled>) = flow {
+    internal fun updates(apps: List<AppInstalled>, scan: UptodownScan<AppUpdate>) = flow {
         withContext(Dispatchers.IO) { ensureDeviceRegistered() }
         val candidates = apps.filterNot { notFoundCache.isNotFound(StoreNotFoundCache.STORE_UPTODOWN, it.packageName) }
-        val limiter = Semaphore(UPDATE_CONCURRENCY)
-        val updates = coroutineScope {
-            candidates.map { app ->
-                async(Dispatchers.IO) {
-                    limiter.withPermit {
-                        runCatching { checkUpdate(app) }
-                            .onFailure { Log.w(TAG, "Could not check ${app.packageName}", it) }
-                            .getOrNull()
-                    }
-                }
-            }.awaitAll().filterNotNull()
-        }
-        emit(updates)
+        emitAll(scan.batches(candidates) { app ->
+            try {
+                checkUpdate(app)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not check ${app.packageName}", e)
+                null
+            }
+        })
     }
 
     suspend fun search(text: String) = flow {
@@ -448,7 +447,6 @@ class UptodownRepository(
         private const val AUTH_CLIENT_ID = "8"
         private const val API_AUTH_SECRET = "MDGMXUMdvHJBG/vjdFgmqX6LUdy7ecfwvYNd0gyfOCs="
         private const val TOKEN_CACHE_MILLIS = 25L * 60L * 1000L
-        private const val UPDATE_CONCURRENCY = 3
         private const val SEARCH_CONCURRENCY = 4
         private const val MAX_SEARCH_RESULTS = 10
         private const val MAX_VERSION_RESULTS = 40

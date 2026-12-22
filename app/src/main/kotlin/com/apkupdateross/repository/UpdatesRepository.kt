@@ -122,7 +122,8 @@ class UpdatesRepository(
                 } else {
                     apps.filter { !it.ignored }
                 }
-                val sources = buildSourceFlows(filtered)
+                val scan = UptodownScan<AppUpdate>()
+                val sources = buildSourceFlows(filtered, scan)
 
                 val startElapsed = SystemClock.elapsedRealtime()
                 val activeSources = sources.size
@@ -135,15 +136,7 @@ class UpdatesRepository(
 
                     val completed = withTimeoutOrNull(timeoutSeconds * 1000L) {
                         sources.asFlow().flattenMerge(concurrency = concurrency).collect { newUpdates ->
-                            val cleanUpdates = newUpdates.filterNot { u ->
-                                isUnsupportedPlatformVariant(
-                                    versionName = u.version,
-                                    label = u.name,
-                                    versionCode = u.versionCode,
-                                    installedVersionName = u.oldVersion,
-                                    installedVersionCode = u.oldVersionCode
-                                )
-                            }
+                            val cleanUpdates = newUpdates.supportedVariants()
                             if (cleanUpdates.isNotEmpty()) {
                                 accumulatedList.addAll(cleanUpdates)
                                 emit(accumulatedList.toList())
@@ -152,6 +145,7 @@ class UpdatesRepository(
                         true
                     }
                     if (completed == null) {
+                        accumulatedList.addAll(scan.missingFrom(accumulatedList).supportedVariants())
                         val timedOut = _loadingSources.value
                         if (timedOut.isNotEmpty()) {
                             _failedSources.update { it + timedOut }
@@ -183,7 +177,8 @@ class UpdatesRepository(
         appsRepository.getApps().collect { result ->
             result.onSuccess { apps ->
                 val filtered = apps.filter { !it.ignored }
-                val sourceFlow = buildSingleSourceFlow(source, filtered) ?: return@onSuccess
+                val scan = UptodownScan<AppUpdate>()
+                val sourceFlow = buildSingleSourceFlow(source, filtered, scan) ?: return@onSuccess
                 val timeoutSeconds = prefs.globalTimeoutSec.get()
                     .coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
                 val accumulated = mutableListOf<AppUpdate>()
@@ -197,6 +192,7 @@ class UpdatesRepository(
                     true
                 }
                 if (completed == null) {
+                    accumulated.addAll(scan.missingFrom(accumulated))
                     _failedSources.update { it + source }
                     _loadingSources.update { it - source }
                 }
@@ -207,7 +203,10 @@ class UpdatesRepository(
         Log.e("UpdatesRepository", "Error retrying source ${source.name}", it)
     }
 
-    private suspend fun buildSourceFlows(filtered: List<com.apkupdateross.data.ui.AppInstalled>): List<Flow<List<AppUpdate>>> {
+    private suspend fun buildSourceFlows(
+        filtered: List<com.apkupdateross.data.ui.AppInstalled>,
+        scan: UptodownScan<AppUpdate>
+    ): List<Flow<List<AppUpdate>>> {
         val sources = mutableListOf<Flow<List<AppUpdate>>>()
         if (prefs.useApkMirror.get()) sources.add(apkMirrorRepository.updates(filtered).trackLoading(ApkMirrorSource))
         if (prefs.useGitHub.get()) sources.add(gitHubRepository.updates(filtered).trackLoading(GitHubSource))
@@ -225,7 +224,7 @@ class UpdatesRepository(
         if (prefs.useAptoide.get()) sources.add(aptoideRepository.updates(filtered).trackLoading(AptoideSource))
         if (prefs.useApkPure.get()) sources.add(apkPureRepository.updates(filtered).trackLoading(ApkPureSource))
         if (prefs.useApk20.get()) sources.add(apk20Repository.updates(filtered).trackLoading(Apk20Source))
-        if (prefs.useUptodown.get()) sources.add(uptodownRepository.updates(filtered).trackLoading(UptodownSource))
+        if (prefs.useUptodown.get()) sources.add(uptodownRepository.updates(filtered, scan).trackLoading(UptodownSource))
         if (prefs.useGitLab.get()) sources.add(gitLabRepository.updates(filtered).trackLoading(GitLabSource))
         if (prefs.usePlay.get()) sources.add(playRepository.updates(filtered).trackLoading(PlaySource))
         if (prefs.useRuStore.get()) sources.add(ruStoreRepository.updates(filtered).trackLoading(RuStoreSource))
@@ -241,7 +240,8 @@ class UpdatesRepository(
 
     private suspend fun buildSingleSourceFlow(
         source: Source,
-        filtered: List<com.apkupdateross.data.ui.AppInstalled>
+        filtered: List<com.apkupdateross.data.ui.AppInstalled>,
+        scan: UptodownScan<AppUpdate>
     ): Flow<List<AppUpdate>>? = when (source.name) {
         ApkMirrorSource.name -> apkMirrorRepository.updates(filtered).trackLoading(ApkMirrorSource)
         GitHubSource.name -> gitHubRepository.updates(filtered).trackLoading(GitHubSource)
@@ -254,7 +254,7 @@ class UpdatesRepository(
         }
         UptodownSource.name -> {
             storeNotFoundCache.clearStore(StoreNotFoundCache.STORE_UPTODOWN)
-            uptodownRepository.updates(filtered).trackLoading(UptodownSource)
+            uptodownRepository.updates(filtered, scan).trackLoading(UptodownSource)
         }
         GitLabSource.name -> gitLabRepository.updates(filtered).trackLoading(GitLabSource)
         PlaySource.name -> playRepository.updates(filtered).trackLoading(PlaySource)
@@ -274,4 +274,14 @@ class UpdatesRepository(
                 fdroidRepoRegistry.get(repo)?.also { it.clearCache() }?.updates(filtered)?.trackLoading(source)
             }
     }
+}
+
+private fun List<AppUpdate>.supportedVariants() = filterNot { u ->
+    isUnsupportedPlatformVariant(
+        versionName = u.version,
+        label = u.name,
+        versionCode = u.versionCode,
+        installedVersionName = u.oldVersion,
+        installedVersionCode = u.oldVersionCode
+    )
 }
