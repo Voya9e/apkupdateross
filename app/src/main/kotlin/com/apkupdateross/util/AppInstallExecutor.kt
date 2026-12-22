@@ -86,7 +86,7 @@ class AppInstallExecutor(
 					}
 				)
 				is Link.Play -> executePlayInstall(id, packageName, link, method, emitProgress)
-				is Link.Url -> executeUrlInstall(id, packageName, link, method, emitProgress)
+				is Link.Url -> executeUrlInstall(id, packageName, link.refresh?.invoke() ?: link, method, emitProgress)
 				is Link.Xapk -> executeXapkInstall(id, packageName, link, method, emitProgress)
 			}
 		} catch (cancelled: CancellationException) {
