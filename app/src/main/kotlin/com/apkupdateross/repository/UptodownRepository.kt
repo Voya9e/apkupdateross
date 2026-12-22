@@ -244,20 +244,10 @@ class UptodownRepository(
 
     internal suspend fun resolveCachedDownload(entry: CachedUpdateEntry): String = withContext(Dispatchers.IO) {
         ensureDeviceRegistered()
-        val appId = entry.uptodownAppId
-        val fileId = entry.uptodownFileId
-        if (!appId.isNullOrBlank() && !fileId.isNullOrBlank()) {
-            return@withContext loadDownloadUrl(appId, fileId)
-        }
-        // Legacy EMPTY entries have no file identifier. Never silently select a newer release.
-        val id = resolveAppId(entry.packageName) ?: throw IOException("Refresh Uptodown updates")
-        val matches = loadVersions(id).filter {
-            it.versionCode == entry.versionCode && it.version == entry.version &&
-                (entry.linkSize <= 0 || it.size == entry.linkSize)
-        }
-        val version = selectLatestUptodownVersion(matches, Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT)
-            ?: throw IOException("Cached Uptodown version unavailable; refresh updates")
-        loadDownloadUrl(id, version.fileId)
+        resolveUptodownDownload(
+            entry, Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT,
+            ::resolveAppId, ::loadVersions, ::loadDownloadUrl
+        )
     }
 
     private fun loadDownloadUrl(appId: String, fileId: String): String {
@@ -575,6 +565,30 @@ internal fun parseUptodownVersions(root: JsonObject): List<UptodownRemoteVersion
             sha256 = item.stringOrNull("sha256", "SHA256")?.takeIf(SHA256_REGEX::matches)
         )
     }.orEmpty()
+
+internal fun resolveUptodownDownload(
+    entry: CachedUpdateEntry,
+    abis: List<String>,
+    sdk: Int,
+    resolveAppId: (String) -> String?,
+    versions: (String) -> List<UptodownRemoteVersion>,
+    download: (String, String) -> String
+): String {
+    val appId = entry.uptodownAppId
+    val fileId = entry.uptodownFileId
+    if (!appId.isNullOrBlank() && !fileId.isNullOrBlank()) return download(appId, fileId)
+
+    // Older caches lack file IDs. Filter before selecting a compatible variant.
+    val id = resolveAppId(entry.packageName) ?: throw IOException("Refresh Uptodown updates")
+    val matches = versions(id).filter {
+        it.versionCode == entry.versionCode && it.version == entry.version &&
+            (entry.linkSize <= 0 || it.size == entry.linkSize) &&
+            (entry.sha256 == null || entry.sha256.equals(it.sha256, ignoreCase = true))
+    }
+    val version = selectLatestUptodownVersion(matches, abis, sdk)
+        ?: throw IOException("Cached Uptodown version unavailable; refresh updates")
+    return download(id, version.fileId)
+}
 
 internal fun selectLatestUptodownVersion(
     versions: List<UptodownRemoteVersion>,

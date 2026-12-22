@@ -3,7 +3,11 @@ package com.apkupdateross.repository
 import android.os.SystemClock
 import android.util.Log
 import com.apkupdateross.R
+import com.apkupdateross.data.ui.AppInstalled
 import com.apkupdateross.data.ui.AppUpdate
+import com.apkupdateross.data.ui.CachedUpdateEntry
+import com.apkupdateross.data.ui.restoreSource
+import kotlinx.coroutines.flow.first
 import com.apkupdateross.prefs.Prefs
 import com.apkupdateross.util.StoreNotFoundCache
 import kotlinx.coroutines.CancellationException
@@ -58,8 +62,22 @@ class UpdatesRepository(
     private val storeNotFoundCache: StoreNotFoundCache
 ) {
 
-    internal suspend fun resolveUptodown(entry: com.apkupdateross.data.ui.CachedUpdateEntry) =
+    internal suspend fun resolveUptodown(entry: CachedUpdateEntry) =
         uptodownRepository.resolveCachedDownload(entry)
+
+    // Reuse each provider's version selection, host checks and current credentials.
+    internal suspend fun refreshSource(entry: CachedUpdateEntry): List<AppUpdate> {
+        val apps = listOf(AppInstalled(entry.name, entry.packageName, entry.oldVersion, entry.oldVersionCode))
+        return when (entry.restoreSource()) {
+            PlaySource -> playRepository.updates(apps)
+            Apk20Source -> apk20Repository.updates(apps)
+            SamsungGalaxyStoreSource -> samsungGalaxyStoreRepository.updates(apps)
+            GitHubSource -> gitHubRepository.updates(apps)
+            GitLabSource -> gitLabRepository.updates(apps)
+            CodebergSource -> codebergRepository.updates(apps)
+            else -> return emptyList()
+        }.first()
+    }
 
     private companion object {
         const val MAX_SOURCE_CONCURRENCY = 8

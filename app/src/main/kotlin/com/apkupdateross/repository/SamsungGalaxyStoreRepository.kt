@@ -159,8 +159,11 @@ class SamsungGalaxyStoreRepository(
                 expectedPackageName = packageName,
                 resolveUrl = {
                     withContext(Dispatchers.IO) {
-						loadRelease(packageName, profile)?.downloadUrl
-                            ?: throw IOException("Galaxy Store download is unavailable")
+                        val current = loadRelease(packageName, profile)
+                        current?.takeIf {
+                            it.packageName == packageName && it.version == version &&
+                                it.versionCode == versionCode && it.size == size
+                        }?.downloadUrl ?: throw IOException("Galaxy Store release changed; refresh updates")
                     }
                 }
             ),

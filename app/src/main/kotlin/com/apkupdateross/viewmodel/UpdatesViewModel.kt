@@ -76,7 +76,7 @@ class UpdatesViewModel(
 
 	private val mutex = Mutex()
 	private val initialCachedUpdates = runCatching {
-		prefs.cachedUpdates.get().map { it.toAppUpdate(updatesRepository::resolveUptodown) }
+		prefs.cachedUpdates.get().map { it.toAppUpdate(updatesRepository::resolveUptodown, updatesRepository::refreshSource) }
 	}.getOrDefault(emptyList())
 	private val _updates = MutableStateFlow<List<AppUpdate>>(initialCachedUpdates)
 	private val _filterQuery = MutableStateFlow("")
@@ -646,15 +646,17 @@ class UpdatesViewModel(
 			try {
 				runCatching {
 					when (val link = update.link) {
-						is Link.Url -> saveStream(update, link)
+						is Link.Url -> saveStream(update, link.refresh?.invoke() ?: link)
 						is Link.Xapk -> saveStream(update, link.link, forceSplitPackage = true)
 						is Link.Play -> savePlayFiles(update, link)
 						else -> snackBar.snackBar(viewModelScope, TextSnack(stringer.get(R.string.download_not_supported_for_source)))
 					}
 				}.onFailure {
-					if (it !is CancellationException) {
-						Log.e("UpdatesViewModel", "Error in downloadToStorage", it)
-					}
+					if (it is CancellationException) throw it
+					Log.e("UpdatesViewModel", "Error in downloadToStorage", it)
+					val message = it.localizedMessage?.takeIf { text -> text.isNotBlank() }
+						?: stringer.get(R.string.download_failure_cant_download)
+					snackBar.snackBar(viewModelScope, TextSnack(message))
 				}
 			} finally {
 				_updates.update { it.toMutableList().setIsDownloading(update.id, false) }

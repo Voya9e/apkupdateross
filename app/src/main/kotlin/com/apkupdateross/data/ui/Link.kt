@@ -19,7 +19,9 @@ sealed class Link {
         val fourPdaAttachId: Long = 0L,
         val fourPdaPostId: Long = 0L,
         val uptodownAppId: String? = null,
-        val uptodownFileId: String? = null
+        val uptodownFileId: String? = null,
+        // Refresh the entire request so credentials never need to be serialized.
+        val refresh: (suspend () -> Url)? = null
     ): Link()
     data class BrowserDownload(
         val pageUrl: String,

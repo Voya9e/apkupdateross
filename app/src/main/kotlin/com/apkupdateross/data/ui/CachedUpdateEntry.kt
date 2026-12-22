@@ -1,6 +1,7 @@
 package com.apkupdateross.data.ui
 
 import com.apkupdateross.R
+import java.io.IOException
 
 data class CachedDownloadChoice(
 	val label: String = "",
@@ -36,19 +37,22 @@ data class CachedUpdateEntry(
 	val isXapk: Boolean = false,
 	val linkPartUrls: List<String> = emptyList(),
 	val downloadChoices: List<CachedDownloadChoice> = emptyList(),
-    val uptodownAppId: String? = null,
-    val uptodownFileId: String? = null
+	val uptodownAppId: String? = null,
+	val uptodownFileId: String? = null
 )
+
+private val refreshableSources = setOf(PlaySource, Apk20Source, SamsungGalaxyStoreSource, GitHubSource, GitLabSource, CodebergSource)
+
+private fun Link.Url.needsRefresh() = resolveUrl != null || requestHeaders.isNotEmpty() || refresh != null
 
 fun AppUpdate.toCachedEntry(): CachedUpdateEntry {
 	val (linkType, linkUrl, linkSize, expectedPkg, sha, isXapk, linkPartUrls) = when (val l = link) {
-		is Link.Url -> if (source == UptodownSource && l.resolveUrl != null) {
-            // Only persist stable metadata. The download URL is short-lived.
-            LinkSnapshot("UPTODOWN", "", l.size, packageName, l.sha256, false, emptyList())
-        } else if (l.resolveUrl == null && l.requestHeaders.isEmpty()) {
-			LinkSnapshot("URL", l.link, l.size, l.expectedPackageName, l.sha256, false, l.partUrls)
-		} else {
-			LinkSnapshot("EMPTY", "", l.size, null, null, false, emptyList())
+		is Link.Play -> LinkSnapshot("PLAY", "", 0L, packageName, null, false)
+		is Link.Url -> when {
+			!l.needsRefresh() -> LinkSnapshot("URL", l.link, l.size, l.expectedPackageName, l.sha256, false, l.partUrls)
+			source == UptodownSource -> LinkSnapshot("UPTODOWN", "", l.size, packageName, l.sha256, false)
+			source in refreshableSources -> LinkSnapshot("REFRESH", "", l.size, packageName, l.sha256, false)
+			else -> LinkSnapshot("EMPTY", "", l.size, null, null, false)
 		}
 		is Link.Xapk -> LinkSnapshot("XAPK", l.link, 0L, null, null, true, emptyList())
 		is Link.BrowserDownload -> LinkSnapshot("BROWSER", l.pageUrl, 0L, l.expectedPackageName, l.sha256, l.isXapk, emptyList())
@@ -74,9 +78,9 @@ fun AppUpdate.toCachedEntry(): CachedUpdateEntry {
 		sha256 = sha,
 		isXapk = isXapk,
 		linkPartUrls = linkPartUrls,
-        uptodownAppId = (link as? Link.Url)?.uptodownAppId,
-        uptodownFileId = (link as? Link.Url)?.uptodownFileId,
-		downloadChoices = downloadChoices.map { choice ->
+		uptodownAppId = (link as? Link.Url)?.uptodownAppId,
+		uptodownFileId = (link as? Link.Url)?.uptodownFileId,
+		downloadChoices = downloadChoices.filterNot { it.link.needsRefresh() }.map { choice ->
 			CachedDownloadChoice(
 				label = choice.label,
 				url = choice.link.link,
@@ -93,23 +97,57 @@ fun AppUpdate.toCachedEntry(): CachedUpdateEntry {
 	)
 }
 
+private fun staleUpdate(): Nothing = throw IOException("Cached release unavailable. Check for updates again.")
+
+internal fun CachedUpdateEntry.matchRelease(updates: List<AppUpdate>): Link {
+	val update = updates.singleOrNull {
+		it.source.name == sourceName && it.packageName == packageName &&
+			it.version == version && it.versionCode == versionCode &&
+			(sourceUrl.isBlank() || it.sourceUrl == sourceUrl) &&
+			(releaseUrl.isBlank() || it.releaseUrl == releaseUrl)
+	} ?: staleUpdate()
+	val url = update.link as? Link.Url
+	if (url != null && ((linkSize > 0 && linkSize != url.size) ||
+			(sha256 != null && !sha256.equals(url.sha256, ignoreCase = true)) ||
+			(url.expectedPackageName != null && url.expectedPackageName != packageName))) staleUpdate()
+	return update.link
+}
+
 fun CachedUpdateEntry.toAppUpdate(
-    resolveUptodown: (suspend (CachedUpdateEntry) -> String)? = null
+	resolveUptodown: (suspend (CachedUpdateEntry) -> String)? = null,
+	refreshSource: (suspend (CachedUpdateEntry) -> List<AppUpdate>)? = null
 ): AppUpdate {
 	val source = restoreSource()
 	val releaseType = runCatching { ReleaseType.valueOf(releaseTypeName) }.getOrDefault(ReleaseType.Stable)
-	val restoredLink: Link = if (source == UptodownSource && resolveUptodown != null &&
-        (linkType == "UPTODOWN" || linkType == "EMPTY") && packageName.isNotBlank()) {
-        Link.Url(
-            link = sourceUrl.ifBlank { "https://www.uptodown.com/" },
-            size = linkSize,
-            expectedPackageName = packageName,
-            sha256 = sha256,
-            uptodownAppId = uptodownAppId,
-            uptodownFileId = uptodownFileId,
-            resolveUrl = { resolveUptodown(this) }
-        )
-    } else restoreLink()
+	val canResolve = packageName.isNotBlank() && version.isNotBlank() && version != "?"
+	val restoredLink = when {
+		!canResolve -> restoreLink()
+		source == UptodownSource && resolveUptodown != null && (linkType == "UPTODOWN" || linkType == "EMPTY") ->
+			Link.Url(
+				link = sourceUrl.ifBlank { "https://www.uptodown.com/" },
+				size = linkSize,
+				expectedPackageName = packageName,
+				sha256 = sha256,
+				uptodownAppId = uptodownAppId,
+				uptodownFileId = uptodownFileId,
+				resolveUrl = { resolveUptodown(this) }
+			)
+		refreshSource == null || source !in refreshableSources -> restoreLink()
+		source == PlaySource && versionCode > 0 && (linkType == "PLAY" || linkType == "EMPTY") ->
+			Link.Play {
+				val play = matchRelease(refreshSource(this)) as? Link.Play ?: staleUpdate()
+				play.getInstallFiles()
+			}
+		source != PlaySource && (linkType == "REFRESH" || linkType == "EMPTY") ->
+			Link.Url(
+				link = sourceUrl,
+				size = linkSize,
+				expectedPackageName = packageName,
+				sha256 = sha256,
+				refresh = { matchRelease(refreshSource(this)) as? Link.Url ?: staleUpdate() }
+			)
+		else -> restoreLink()
+	}
 	val restoredWhatsNew = if (source == FourPdaSource) "" else whatsNew
 	val restoredChoices = downloadChoices.orEmpty().mapNotNull { c ->
 		if (c.url.isBlank()) return@mapNotNull null

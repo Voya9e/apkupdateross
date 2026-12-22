@@ -100,7 +100,9 @@ class Apk20Repository(
         }
         notFoundCache.clearFound(StoreNotFoundCache.STORE_APK20, installed.packageName)
         if (!details.packageName.equals(installed.packageName, ignoreCase = true)) return null
-        val selected = selectRelease(details.versions) { it.isNewerThan(installed, allowDowngrade) } ?: return null
+        val selected = selectRelease(details.versions) {
+            it.packageName == installed.packageName && it.isNewerThan(installed, allowDowngrade)
+        } ?: return null
         val releaseType = ReleaseType.from(selected.version.version, details.name)
         if (!shouldInclude(releaseType)) return null
         return details.toAppUpdate(selected, installed, releaseType)
@@ -129,7 +131,9 @@ class Apk20Repository(
         for (version in candidates.take(MAX_VERSION_ATTEMPTS)) {
             val variants = loadVariants(version.packageName, version.versionCode)
             val selected = selectApk20Variant(
-                variants,
+                variants.filter {
+                    it.versionCode == version.versionCode && (it.version.isBlank() || it.version == version.version)
+                },
                 Build.SUPPORTED_ABIS.toList(),
                 Build.VERSION.SDK_INT
             ) ?: continue
