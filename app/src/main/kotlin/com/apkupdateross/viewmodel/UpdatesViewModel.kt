@@ -76,7 +76,7 @@ class UpdatesViewModel(
 
 	private val mutex = Mutex()
 	private val initialCachedUpdates = runCatching {
-		prefs.cachedUpdates.get().map { it.toAppUpdate() }
+		prefs.cachedUpdates.get().map { it.toAppUpdate(updatesRepository::resolveUptodown) }
 	}.getOrDefault(emptyList())
 	private val _updates = MutableStateFlow<List<AppUpdate>>(initialCachedUpdates)
 	private val _filterQuery = MutableStateFlow("")

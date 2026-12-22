@@ -58,6 +58,9 @@ class UpdatesRepository(
     private val storeNotFoundCache: StoreNotFoundCache
 ) {
 
+    internal suspend fun resolveUptodown(entry: com.apkupdateross.data.ui.CachedUpdateEntry) =
+        uptodownRepository.resolveCachedDownload(entry)
+
     private companion object {
         const val MAX_SOURCE_CONCURRENCY = 8
         const val MIN_TIMEOUT_SECONDS = 5

@@ -17,7 +17,9 @@ sealed class Link {
         val partUrls: List<String> = emptyList(),
         val fourPdaTopicId: Long = 0L,
         val fourPdaAttachId: Long = 0L,
-        val fourPdaPostId: Long = 0L
+        val fourPdaPostId: Long = 0L,
+        val uptodownAppId: String? = null,
+        val uptodownFileId: String? = null
     ): Link()
     data class BrowserDownload(
         val pageUrl: String,
