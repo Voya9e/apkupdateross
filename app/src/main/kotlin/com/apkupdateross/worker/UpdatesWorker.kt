@@ -20,6 +20,7 @@ import com.apkupdateross.repository.UpdatesRepository
 import com.apkupdateross.util.AppInstallExecutor
 import com.apkupdateross.util.InstallExecutionResult
 import com.apkupdateross.util.InstallMethod
+import com.apkupdateross.util.InstallQueueManager
 import com.apkupdateross.util.SessionInstaller
 import com.apkupdateross.util.UpdatesNotification
 import com.apkupdateross.util.millisUntilHour
@@ -81,8 +82,13 @@ class UpdatesWorker(
     private val notification: UpdatesNotification by inject()
     private val installer: SessionInstaller by inject()
     private val installExecutor: AppInstallExecutor by inject()
+    private val installQueueManager: InstallQueueManager by inject()
 
     override suspend fun doWork(): Result {
+        if (installQueueManager.snapshot.value.hasActiveWork) {
+            Log.i(TAG, "Deferring background update check while foreground install queue is active")
+            return Result.retry()
+        }
         return try {
             val rawUpdates = updatesRepository.updates().lastOrNull() ?: emptyList()
             val ignoredIds = prefs.ignoredVersions.get()
@@ -128,9 +134,11 @@ class UpdatesWorker(
             if (autoInstallRequested && connectionAllowsInstall && shizukuAvailable) {
                 for (update in updates) {
                     if (update.source == FourPdaSource || update.downloadChoices.size > 1) continue
-                    val outcome = withTimeoutOrNull(5 * 60 * 1000L) {
-                        downloadAndInstallSilently(update, mode)
-                    } ?: Pair(false, "Timed out")
+                    val outcome = installQueueManager.tryWorkerTransfer {
+                        withTimeoutOrNull(5 * 60 * 1000L) {
+                            downloadAndInstallSilently(update, mode)
+                        } ?: Pair(false, "Timed out")
+                    } ?: return Result.retry()
                     prefs.appendInstallHistory(
                         InstallHistoryEntry(
                             packageName = update.packageName,

@@ -22,11 +22,11 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID.randomUUID
-import java.util.concurrent.atomic.AtomicLong
+import com.apkupdateross.data.ui.AppInstallStatus
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Semaphore
+import com.apkupdateross.R
 
 
 class SessionInstaller(
@@ -36,14 +36,26 @@ class SessionInstaller(
 
     companion object {
         const val INSTALL_ACTION = "com.apkupdateross.INSTALL_ACTION"
+        const val SESSION_TOKEN = "installSessionToken"
         const val INSTALL_ID = "installId"
         private const val MAX_SPLIT_APK_COUNT = 256
         private const val MAX_SPLIT_APK_BYTES = 2L * 1024L * 1024L * 1024L
-        private const val NO_INSTALL_OWNER = Long.MIN_VALUE
+        private const val SESSION_LOCK_TIMEOUT_MS = 180_000L
     }
 
-    private val installOwner = AtomicLong(NO_INSTALL_OWNER)
-    private val installSemaphore = Semaphore(permits = 1)
+    private val sessions = context.getSharedPreferences("install_sessions", Context.MODE_PRIVATE)
+    private val installLock = InstallSessionLock(timeoutMs = SESSION_LOCK_TIMEOUT_MS) { id ->
+        abort(id)
+        installLog.emitStatus(AppInstallStatus(false, id, message = context.getString(R.string.install_timeout)))
+    }
+
+    fun sessionId(id: Int) = sessions.getInt(id.toString(), -1)
+
+    fun abort(id: Int) {
+        val sid = sessionId(id)
+        if (sid >= 0) runCatching { context.packageManager.packageInstaller.abandonSession(sid) }
+        finish(id)
+    }
 
     suspend fun install(id: Int, packageName: String, stream: InputStream, total: Long = 0L) =
         installList(id, packageName, listOf(stream), total)
@@ -85,15 +97,17 @@ class SessionInstaller(
 
                 val intent = Intent(context, InstallReceiver::class.java).apply {
                     action = INSTALL_ACTION
+                    putExtra(SESSION_TOKEN, sessionId)
                     putExtra(INSTALL_ID, id)
                 }
 
                 acquireInstall(id)
                 mutexLocked = true
+                check(sessions.edit().putInt(id.toString(), sessionId).commit())
                 installLog.markActiveSessionInstall(id)
                 val pending = PendingIntent.getBroadcast(
                     context,
-                    id,
+                    sessionId,
                     intent,
                     FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
@@ -366,14 +380,12 @@ class SessionInstaller(
     }
 
     private suspend fun acquireInstall(id: Int) {
-        installSemaphore.acquire()
-        installOwner.set(id.toLong())
+        installLock.acquire(id)
     }
 
     fun finish(id: Int) {
-        if (installOwner.compareAndSet(id.toLong(), NO_INSTALL_OWNER)) {
-            installSemaphore.release()
-        }
+        sessions.edit().remove(id.toString()).apply()
+        installLock.release(id)
     }
 
     fun checkPermission(): Boolean {

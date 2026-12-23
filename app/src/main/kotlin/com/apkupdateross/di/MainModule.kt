@@ -322,7 +322,8 @@ val mainModule = module {
 		)
 	}
 
-	single { InstallQueueManager(get(), get(), get(), get(), get(), get(), get()) }
+	single { com.apkupdateross.util.InstallJournal(androidContext(), get()) }
+	single { InstallQueueManager(get(), get(), get(), get(), get(), get(), get(), get()) }
 
 	single { PlayClientProvider(androidContext(), get()) }
 

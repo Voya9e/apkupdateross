@@ -228,9 +228,11 @@ private fun DebugReleaseMigrationDialog(mainViewModel: MainViewModel) {
 @Composable
 private fun InstallRecoveryDialog(queue: InstallQueueManager = koinInject()) {
 	val pending by queue.prompts.collectAsStateWithLifecycle()
+	val interrupted by queue.interrupted.collectAsStateWithLifecycle()
 	val unavailable by queue.serviceUnavailable.collectAsStateWithLifecycle()
 	val snapshot by queue.snapshot.collectAsStateWithLifecycle()
 	val id = pending.keys.firstOrNull()
+	val entry = interrupted.firstOrNull()
 	if (id != null) {
 		AlertDialog(
 			onDismissRequest = {},
@@ -238,6 +240,13 @@ private fun InstallRecoveryDialog(queue: InstallQueueManager = koinInject()) {
 			text = { Text(stringResource(R.string.notification_install_confirm_message, queue.label(id))) },
 			confirmButton = { Button(onClick = { queue.confirm(id) }) { Text(stringResource(R.string.install_cd)) } },
 			dismissButton = { TextButton(onClick = { queue.cancel(id) }) { Text(stringResource(R.string.settings_custom_repo_cancel)) } }
+		)
+	} else if (entry != null) {
+		AlertDialog(
+			onDismissRequest = {},
+			text = { Text(stringResource(R.string.install_interrupted, entry.update.name)) },
+			confirmButton = { Button(onClick = { queue.recover(entry, true) }) { Text(stringResource(R.string.settings_custom_repo_retry)) } },
+			dismissButton = { TextButton(onClick = { queue.recover(entry, false) }) { Text(stringResource(R.string.settings_custom_repo_cancel)) } }
 		)
 	} else if (unavailable && snapshot.hasActiveWork) {
 		val snack = koinInject<SnackBar>()

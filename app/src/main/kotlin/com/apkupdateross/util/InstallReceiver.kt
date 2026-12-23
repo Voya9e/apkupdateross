@@ -21,6 +21,8 @@ class InstallReceiver : BroadcastReceiver(), KoinComponent {
 		val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
 		if (!intent.hasExtra(SessionInstaller.INSTALL_ID)) return
 		val id = intent.getIntExtra(SessionInstaller.INSTALL_ID, -1)
+		val token = intent.getIntExtra(SessionInstaller.SESSION_TOKEN, -1)
+		if (token >= 0 && installer.sessionId(id) != token) return
 
 		Log.d("InstallReceiver", "Received install status: $status for id: $id")
 
@@ -30,7 +32,7 @@ class InstallReceiver : BroadcastReceiver(), KoinComponent {
 				if (confirmationIntent != null) {
 					queueManager.onPendingUserAction(id, confirmationIntent)
 				} else {
-					installer.finish(id)
+					installer.abort(id)
 					installLog.emitStatus(AppInstallStatus(false, id))
 				}
 			}

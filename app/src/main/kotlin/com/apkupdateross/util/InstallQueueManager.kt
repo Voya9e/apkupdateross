@@ -171,6 +171,7 @@ class InstallQueueManager(
 	private val prefs: Prefs,
 	private val stringer: Stringer,
 	private val notifier: InstallResultNotifier,
+	private val journal: InstallJournal,
 	dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
 
@@ -187,6 +188,8 @@ class InstallQueueManager(
 
 	private val transfers = TransferGate()
 	private val awaiting = ConcurrentHashMap<Int, CompletableDeferred<AppInstallStatus>>()
+	private val _interrupted = MutableStateFlow(journal.interrupted())
+	val interrupted = _interrupted.asStateFlow()
 	private val _prompts = MutableStateFlow<Map<Int, Intent>>(emptyMap())
 	val prompts = _prompts.asStateFlow()
 	private val _serviceUnavailable = MutableStateFlow(false)
@@ -217,7 +220,7 @@ class InstallQueueManager(
 	}
 
 	private fun busy(id: Int) = activeJobs.containsKey(id) || id in snapshot.value.activeIds ||
-		id in prompts.value
+		interrupted.value.any { it.id == id } || id in prompts.value
 
 	@Synchronized fun enqueue(
 		update: AppUpdate,
@@ -237,6 +240,7 @@ class InstallQueueManager(
 		bulkJob?.let { if (!it.isCompleted) return it }
 		val work = targets.distinctBy { it.id }.filterNot { busy(it.id) }
 		if (work.isEmpty() || !ready(method)) return null
+		work.forEach { journal.remember(it, method) }
 		_snapshot.update { state ->
 			state.copy(activeTasks = state.activeTasks + work.associate { it.id to InstallTaskState.Queued(it) },
 				isBulkRunning = true)
@@ -277,7 +281,7 @@ class InstallQueueManager(
 		} else if (task != null) {
 			discard(id)
 		} else if (_prompts.value.containsKey(id)) {
-			installer.finish(id)
+			installer.abort(id)
 			installLog.emitStatus(AppInstallStatus(false, id, false, InstallFailureReason.CANCELLED))
 		}
 	}
@@ -286,6 +290,7 @@ class InstallQueueManager(
 		val removed = removeTask(id)
 		signatureConflictActions.remove(id)
 		clearPrompt(id)
+		journal.forget(id)
 		if (removed != null) _terminalEvents.tryEmit(InstallTerminalEvent.Cancelled(id, removed.update))
 	}
 
@@ -310,10 +315,26 @@ class InstallQueueManager(
 	}
 
 	fun label(id: Int) = snapshot.value.activeTasks[id]?.update?.name
-		?: stringer.get(R.string.app_name)
+		?: interrupted.value.find { it.id == id }?.update?.name ?: stringer.get(R.string.app_name)
 
 	fun confirm(id: Int) {
 		if (notifier.isInForeground()) prompts.value[id]?.let { notifier.launchConfirmationActivity(Intent(it)) }
+	}
+
+	@Synchronized fun recover(entry: InstallJournal.Entry, retry: Boolean) {
+		if (entry !in interrupted.value || entry.id in prompts.value || activeJobs.containsKey(entry.id)) return
+		val update = journal.restore(entry)
+		if (journal.installed(entry)) {
+			installer.finish(entry.id)
+			completeTask(entry.id, update, true)
+		} else {
+			if (retry && !ready(entry.method)) return
+			if (installer.sessionId(entry.id) >= 0) installer.abort(entry.id)
+			clearPrompt(entry.id)
+			journal.forget(entry.id)
+			if (retry) launchSingleTask(update, entry.method, null)
+		}
+		_interrupted.update { it - entry }
 	}
 
 	@Synchronized fun save(update: AppUpdate, block: suspend () -> Unit): Job? {
@@ -339,6 +360,7 @@ class InstallQueueManager(
 		save: (suspend () -> Unit)? = null
 	): Job {
 		val id = update.id
+		if (save == null) journal.remember(update, method)
 		if (hide != null) signatureConflictActions[id] = hide
 		_snapshot.update { it.copy(activeTasks = it.activeTasks + (id to InstallTaskState.Queued(update, save != null))) }
 		if (!snapshot.value.isBulkRunning && !notifier.startForegroundService()) serviceFailed()
@@ -362,13 +384,13 @@ class InstallQueueManager(
 							is InstallExecutionResult.Unavailable -> AppInstallStatus(false, id, message = result.message)
 						}
 						if (status.reason == InstallFailureReason.CANCELLED) {
-							installer.finish(id)
+							if (installer.sessionId(id) >= 0) installer.abort(id)
 						} else {
 							completeTask(id, update, status.success, status.reason, status.message, status.snack)
 						}
 					}
 				} catch (cancelled: CancellationException) {
-					installer.finish(id)
+					if (installer.sessionId(id) >= 0) installer.abort(id)
 					throw cancelled
 				} catch (error: Exception) {
 					Log.e(TAG, "Transfer failed for ${update.packageName}", error)
@@ -411,7 +433,11 @@ class InstallQueueManager(
 			it.complete(status)
 			return
 		}
-		if (status.success) {
+		val entry = interrupted.value.find { it.id == status.id }
+		if (entry != null) {
+			_interrupted.update { it - entry }
+			completeTask(status.id, journal.restore(entry), status.success, status.reason, status.message, status.snack)
+		} else if (status.success) {
 			// External installs (including Uptodown) can invalidate a visible update.
 			_terminalEvents.tryEmit(InstallTerminalEvent.Succeeded(status.id, null))
 		}
@@ -429,6 +455,7 @@ class InstallQueueManager(
 		val update = removed?.update ?: fallbackUpdate
 		val hideAction = signatureConflictActions.remove(id)
 		clearPrompt(id)
+		journal.forget(id)
 
 		if (success) {
 			if (update != null && emitUserFeedback) {

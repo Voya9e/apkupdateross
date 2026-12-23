@@ -21,3 +21,4 @@
 # junrar / slf4j optional bindings
 -dontwarn org.slf4j.**
 -dontwarn com.github.junrar.**
+-keep class com.apkupdateross.util.InstallJournal$Entry { *; }
