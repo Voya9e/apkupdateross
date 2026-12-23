@@ -85,16 +85,26 @@ class MainViewModel(
 		launcher: ManagedActivityResultLauncher<Intent, ActivityResult>,
 		updatesViewModel: UpdatesViewModel,
 		navController: NavController
-	) {
-		when {
-			intent.action == UpdatesNotification.UpdateAction -> processUpdateIntent(navController, updatesViewModel)
-			intent.action == Intent.ACTION_SEND -> processSharedTextIntent(intent, navController)
-			intent.action == Intent.ACTION_VIEW && intent.data != null -> {
-				_pendingLocalPackageUri.value = intent.data
-			}
-			intent.action?.contains(SessionInstaller.INSTALL_ACTION).orFalse() -> processInstallIntent(intent, launcher)
-			else -> {}
+	): Boolean = when {
+		intent.action == UpdatesNotification.UpdateAction -> {
+			processUpdateIntent(navController, updatesViewModel)
+			true
 		}
+		intent.action == Intent.ACTION_SEND -> {
+			processSharedTextIntent(intent, navController)
+			true
+		}
+		intent.action == Intent.ACTION_VIEW && intent.data != null -> {
+			_pendingLocalPackageUri.value = intent.data
+			true
+		}
+		intent.action?.contains(SessionInstaller.INSTALL_ACTION).orFalse() -> {
+			processInstallIntent(Intent(intent), launcher)
+			true
+		}
+		else -> false
+	}.also { handled ->
+		if (handled) intent.clearConsumedAction()
 	}
 
 	private fun processSharedTextIntent(
@@ -176,4 +186,10 @@ class MainViewModel(
 		updatesViewModel.refresh()
 	}
 
+}
+
+internal fun Intent.clearConsumedAction() {
+	action = null
+	data = null
+	removeExtra(Intent.EXTRA_TEXT)
 }

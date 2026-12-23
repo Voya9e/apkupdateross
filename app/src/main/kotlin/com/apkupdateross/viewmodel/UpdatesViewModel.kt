@@ -34,6 +34,7 @@ import com.apkupdateross.util.InstallMethod
 import com.apkupdateross.util.InstallQueueManager
 import com.apkupdateross.util.InstallTaskState
 import com.apkupdateross.util.isSaving
+import com.apkupdateross.util.batchLatest
 import com.apkupdateross.util.InstallTerminalEvent
 import com.apkupdateross.util.SessionInstaller
 import com.apkupdateross.util.SnackBar
@@ -178,7 +179,20 @@ class UpdatesViewModel(
 		UpdatesUiState.Success(result)
 	}
 	.flowOn(Dispatchers.Default)
-	.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), if (initialCachedUpdates.isEmpty() && prefs.autoCheckOnStart.get()) UpdatesUiState.Loading else UpdatesUiState.Success(emptyList()))
+	.stateIn(
+		scope = viewModelScope,
+		started = SharingStarted.Eagerly,
+		initialValue = if (initialCachedUpdates.isEmpty() && prefs.autoCheckOnStart.get()) {
+			UpdatesUiState.Loading
+		} else {
+			UpdatesUiState.Success(
+				groupUpdates(
+					updates = initialCachedUpdates,
+					sortMode = _sortMode.value
+				)
+			)
+		}
+	)
 
 	init {
 		_updates.onEach { updates ->
@@ -355,24 +369,31 @@ class UpdatesViewModel(
 			if (load && _updates.value.isEmpty()) _isInitialLoading.value = true
 			_isRefreshing.value = true
 		try {
-			updatesRepository.updates(force = load).collect { entries ->
+			suspend fun applyEntries(entries: List<AppUpdate>) {
 				mutex.withLock {
 					val current = _updates.value
+					val queueTasks = installQueueManager.snapshot.value.activeTasks
 					val updated = entries.map { entry ->
-						current.find { it.id == entry.id }?.let { existing ->
-							entry.copy(
-								isInstalling = existing.isInstalling,
-								isDownloading = existing.isDownloading,
-								progress = existing.progress,
-								total = if (existing.total > 0) existing.total else entry.total
-							)
-						} ?: entry
+						val activeTask = queueTasks[entry.id]
+						val existing = current.find { it.id == entry.id }
+						entry.copy(
+							isInstalling = activeTask != null && !activeTask.isSaving,
+							isDownloading = activeTask.isSaving,
+							progress = (activeTask as? InstallTaskState.Running)?.progress ?: existing?.progress ?: 0L,
+							total = (activeTask as? InstallTaskState.Running)?.total?.takeIf { it > 0L }
+								?: existing?.total?.takeIf { it > 0L }
+								?: entry.total
+						)
 					}
 					_updates.value = updated
 					persistUpdatesCache(updated)
 				}
 				_isInitialLoading.value = false
 			}
+
+			updatesRepository.updates(force = load)
+				.batchLatest(REFRESH_BATCH_WINDOW_MS)
+				.collect { applyEntries(it) }
 		} finally {
 			_isRefreshing.value = false
 			_isInitialLoading.value = false
@@ -524,6 +545,10 @@ class UpdatesViewModel(
 		link is Link.Empty -> false
 		link is Link.BrowserDownload -> false
 		else -> true
+	}
+
+	private companion object {
+		const val REFRESH_BATCH_WINDOW_MS = 200L
 	}
 
 	fun togglePinSource(app: AppUpdate) {

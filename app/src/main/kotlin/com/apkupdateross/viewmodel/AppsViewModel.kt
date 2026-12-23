@@ -70,6 +70,8 @@ class AppsViewModel(
 	private var bindAllJob: Job? = null
 	private val _state = MutableStateFlow<AppsUiState>(buildLoadingState())
 	val state: StateFlow<AppsUiState> = _state.asStateFlow()
+	private val _isRefreshing = MutableStateFlow(false)
+	val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
 	init {
 		viewModelScope.launch(Dispatchers.Default) {
@@ -163,18 +165,28 @@ class AppsViewModel(
 	}
 
 	fun refresh(load: Boolean = true) = viewModelScope.launchWithMutex(mutex, Dispatchers.IO) {
-		if (load) _state.value = buildLoadingState()
-		badger.changeAppsBadge("")
-		repository.getApps().collect {
-			it.onSuccess { apps ->
-				fullAppsList = apps
-				updateState()
-				badger.changeAppsBadge(apps.size.toString())
-			}.onFailure { ex ->
-				_state.value = AppsUiState.Error
-				badger.changeAppsBadge("!")
-				Log.e("InstalledViewModel", "Error getting apps.", ex)
+		val showFullSkeleton = load && fullAppsList.isEmpty()
+		if (showFullSkeleton) {
+			_state.value = buildLoadingState()
+			badger.changeAppsBadge("")
+		}
+		_isRefreshing.value = true
+		try {
+			repository.getApps().collect {
+				it.onSuccess { apps ->
+					fullAppsList = apps
+					updateState()
+					badger.changeAppsBadge(apps.size.toString())
+				}.onFailure { ex ->
+					if (fullAppsList.isEmpty()) {
+						_state.value = AppsUiState.Error
+					}
+					badger.changeAppsBadge("!")
+					Log.e("InstalledViewModel", "Error getting apps.", ex)
+				}
 			}
+		} finally {
+			_isRefreshing.value = false
 		}
 	}
 

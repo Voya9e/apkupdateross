@@ -22,6 +22,8 @@ import com.apkupdateross.ui.component.TvAwareButton as Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import com.apkupdateross.ui.component.TvAwareTextButton as TextButton
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -109,6 +111,7 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 	val isRefreshing = viewModel.isRefreshing.collectAsStateWithLifecycle().value
 	val isInstallingAll = viewModel.isInstallingAll.collectAsStateWithLifecycle().value
 	val hasActiveInstalls by viewModel.hasActiveInstalls.collectAsStateWithLifecycle()
+	val gridState = rememberLazyGridState()
 	val selfUpdate = viewModel.selfUpdate.collectAsStateWithLifecycle().value
 	val loadingSources by viewModel.loadingSources.collectAsStateWithLifecycle()
 	val failedSources by viewModel.failedSources.collectAsStateWithLifecycle()
@@ -175,6 +178,7 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 						updates = it.updates,
 						context = context,
 						handler = uriHandler,
+						gridState = gridState,
 						installAllCount = installAllCount,
 						isInstallingAll = isInstallingAll,
 						onInstallAll = { viewModel.installAll(visibleUpdates) },
@@ -334,6 +338,7 @@ fun Grid(
 	updates: List<GroupedAppUpdate>,
 	context: Context,
 	handler: UriHandler,
+	gridState: LazyGridState,
 	installAllCount: Int,
 	isInstallingAll: Boolean,
 	onInstallAll: () -> Unit,
@@ -397,7 +402,8 @@ fun Grid(
 	InstalledGrid(
 		compactMode = compactMode,
 		portraitColumns = portraitColumns,
-		landscapeColumns = landscapeColumns
+		landscapeColumns = landscapeColumns,
+		state = gridState
 	) {
 		if (installAllCount > 0 || isInstallingAll) {
 			item(span = { GridItemSpan(maxLineSpan) }) {

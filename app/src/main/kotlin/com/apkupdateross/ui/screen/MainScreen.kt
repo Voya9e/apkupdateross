@@ -352,7 +352,8 @@ fun CheckNotificationIntent(
 ) {
 	val activity = LocalContext.current as? ComponentActivity ?: return
 	LaunchedEffect(activity.intent) {
-		mainViewModel.processIntent(activity.intent, launcher, updatesViewModel, navController)
+		val currentIntent = activity.intent ?: return@LaunchedEffect
+		mainViewModel.processIntent(currentIntent, launcher, updatesViewModel, navController)
 	}
 }
 

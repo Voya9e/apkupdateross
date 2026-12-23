@@ -17,7 +17,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.apkupdateross.R
 import com.apkupdateross.ui.theme.ApkTheme
 
@@ -63,8 +65,10 @@ fun InstalledGrid(
     compactMode: Boolean = false,
     portraitColumns: Int = 1,
     landscapeColumns: Int = 2,
+    state: LazyGridState = rememberLazyGridState(),
     content: LazyGridScope.() -> Unit
 ) = LazyVerticalGrid(
+    state = state,
     columns = if (LocalTvMode.current) {
         GridCells.Adaptive(if (compactMode) 240.dp else 360.dp)
     } else {

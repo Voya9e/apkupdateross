@@ -32,16 +32,20 @@ android {
         minSdk = 24
         targetSdk = 35
         
-        val currentVersion = "1.4.0"
-        val versionParts = (if (buildNumber.isEmpty()) currentVersion else "0.0.$buildNumber").split('.')
-        val major = versionParts.getOrNull(0)?.toIntOrNull() ?: 0
-        val minor = versionParts.getOrNull(1)?.toIntOrNull() ?: 0
-        val patch = versionParts.getOrNull(2)?.toIntOrNull() ?: 0
-        val extra = versionParts.getOrNull(3)?.toIntOrNull() ?: 0
-        
-        versionCode = major * 1000000 + minor * 10000 + patch * 100 + extra
+        val major = 1
+        val minor = 5
+        val patch = 0
+        val revision = 1
+        val currentVersion = "$major.$minor.$patch-r$revision"
+
+        // Keep the existing CI numbering scheme for explicitly numbered builds.
+        versionCode = if (buildNumber.isEmpty()) {
+            major * 1_000_000 + minor * 10_000 + patch * 100 + revision
+        } else {
+            buildNumber.toInt() * 100
+        }
         versionName = if (buildNumber.isEmpty()) currentVersion else "0.0.$buildNumber"
-        
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }

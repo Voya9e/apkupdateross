@@ -72,4 +72,12 @@ class InstallCoordinationTest {
         assertFalse(shouldRefreshOnRelease(false, false, true, true))
         assertFalse(shouldRefreshOnRelease(true, true, true, true))
     }
+
+    @Test fun quietProducerDoesNotStrandLastUpdate() = runBlocking {
+        val values = withTimeout(3000) {
+            flow { emit(1); delay(5); emit(2); awaitCancellation() }
+                .batchLatest(50).take(2).toList()
+        }
+        assertEquals(listOf(1, 2), values)
+    }
 }

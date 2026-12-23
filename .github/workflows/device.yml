@@ -44,7 +44,7 @@ jobs:
           "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|launchable-activity)'
           "$tools/aapt" dump badging "$apk" | grep -E '^application-label:|^locales:'
           mkdir -p verified
-          cp "$apk" verified/APKUpdaterOSS-1.4.0-uptodown-debug.apk
+          cp "$apk" verified/APKUpdaterOSS-1.5.0-r1-uptodown-debug.apk
           cd verified
           sha256sum *.apk | tee SHA256SUMS
       - uses: actions/upload-artifact@v4

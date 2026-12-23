@@ -1,6 +1,10 @@
 package com.apkupdateross.util
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -69,6 +73,26 @@ internal class InstallSessionLock(
         lease?.takeIf { clock() - it.started >= timeoutMs }?.let { finish(it, true) } ?: false
 
     @Synchronized fun currentOwner(): Long = lease?.id?.toLong() ?: Long.MIN_VALUE
+}
+
+/** Keep only the most recent entry while waiting. Flush immediately on upstream completion. */
+@OptIn(FlowPreview::class)
+internal fun <T : Any> Flow<T>.batchLatest(windowMs: Long): Flow<T> = flow {
+    coroutineScope {
+        val input = this@batchLatest.conflate().produceIn(this)
+        var nextAt = 0L
+        while (true) {
+            var latest = input.receiveCatching().getOrNull() ?: break
+            while (true) {
+                val left = nextAt - System.nanoTime() / 1_000_000L
+                if (left <= 0) break
+                val next = withTimeoutOrNull(left) { input.receiveCatching() } ?: break
+                latest = next.getOrNull() ?: break
+            }
+            nextAt = System.nanoTime() / 1_000_000L + windowMs
+            emit(latest)
+        }
+    }
 }
 
 internal fun shouldRefreshOnRelease(enabled: Boolean, refreshing: Boolean, armed: Boolean, past: Boolean) =

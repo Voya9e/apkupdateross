@@ -3,6 +3,7 @@ package com.apkupdateross
 import android.content.Intent
 import com.apkupdateross.data.ui.*
 import com.apkupdateross.prefs.Prefs
+import com.apkupdateross.viewmodel.clearConsumedAction
 import com.apkupdateross.util.*
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -130,6 +131,14 @@ class InstallQueueManagerTest {
         var ran = false
         queue.save(app(7)) { ran = true }!!.join()
         assertTrue(ran)
+    }
+
+    @Test fun bothIntentPathsClearActionDataAndSharedText() {
+        val intent = mock(Intent::class.java)
+        intent.clearConsumedAction()
+        verify(intent).setAction(null)
+        verify(intent).setData(null)
+        verify(intent).removeExtra(Intent.EXTRA_TEXT)
     }
 
     @Test fun waitingManualTaskCannotCancelWorkerDownload() = runBlocking {
