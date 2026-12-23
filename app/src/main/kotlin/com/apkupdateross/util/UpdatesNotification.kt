@@ -28,6 +28,8 @@ class UpdatesNotification(private val context: Context) {
 		private const val AUTO_INSTALL_SUCCESS_ID = 43
 		private const val AUTO_INSTALL_FAILURE_ID = 44
 		private const val BACKGROUND_STATUS_ID = 45
+		private const val CONFIRM_TAG = "install.confirm"
+		private const val RESULT_TAG = "install.result"
 	}
 
 	private val notificationManager
@@ -35,6 +37,7 @@ class UpdatesNotification(private val context: Context) {
 	private val updatesChannelId = context.getString(R.string.notification_channel_id)
 	private val backgroundChannelId = context.getString(R.string.notification_background_channel_id)
 	private val installProgressChannelId = context.getString(R.string.notification_install_progress_channel_id)
+	private val installResultChannelId = context.getString(R.string.notification_install_result_channel_id)
 
 	init {
 		createNotificationChannels()
@@ -133,6 +136,72 @@ class UpdatesNotification(private val context: Context) {
 		runCatching {
 			NotificationManagerCompat.from(context).notify(INSTALL_FOREGROUND_NOTIFICATION_ID, notification)
 		}
+	}
+
+	@SuppressLint("MissingPermission")
+	fun showPendingInstallConfirmationNotification(
+		id: Int,
+		appName: String,
+		confirmationIntent: Intent
+	) {
+		if (!areNotificationsEnabled()) return
+		val notificationId = id
+		val activityIntent = Intent(confirmationIntent).apply {
+			addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+		}
+		val pendingIntent = PendingIntent.getActivity(
+			context,
+			notificationId,
+			activityIntent,
+			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+		)
+		val message = context.getString(R.string.notification_install_confirm_message, appName)
+		val notification = NotificationCompat.Builder(context, installResultChannelId)
+			.setSmallIcon(R.drawable.ic_install)
+			.setContentTitle(context.getString(R.string.notification_install_confirm_title))
+			.setContentText(message)
+			.setStyle(NotificationCompat.BigTextStyle().bigText(message))
+			.setPriority(NotificationCompat.PRIORITY_HIGH)
+			.setCategory(NotificationCompat.CATEGORY_STATUS)
+			.setContentIntent(pendingIntent)
+			.setAutoCancel(true)
+			.build()
+		runCatching {
+			NotificationManagerCompat.from(context).notify(CONFIRM_TAG, notificationId, notification)
+		}
+	}
+
+	fun cancelPendingInstallConfirmationNotification(id: Int) {
+		runCatching {
+			NotificationManagerCompat.from(context).cancel(CONFIRM_TAG, id)
+		}
+	}
+
+	fun showBackgroundInstallSuccessNotification(id: Int, appName: String) {
+		notify(
+			id = id,
+			tag = RESULT_TAG,
+			channelId = installResultChannelId,
+			title = context.getString(R.string.notification_install_result_title),
+			message = context.getString(R.string.install_success, appName),
+			icon = R.drawable.ic_install,
+			withUpdateAction = false
+		)
+	}
+
+	fun showBackgroundInstallFailureNotification(id: Int, appName: String, reasonDetail: String) {
+		val base = context.getString(R.string.install_failure, appName)
+		val message = if (reasonDetail.isNotBlank()) "$base — $reasonDetail" else base
+		notify(
+			id = id,
+			tag = RESULT_TAG,
+			channelId = installResultChannelId,
+			title = context.getString(R.string.notification_install_failed_title),
+			message = message,
+			icon = R.drawable.ic_install,
+			withUpdateAction = false,
+			priority = NotificationCompat.PRIORITY_HIGH
+		)
 	}
 
 	fun cancelUpdateNotification() {
@@ -240,8 +309,15 @@ class UpdatesNotification(private val context: Context) {
 			description = context.getString(R.string.notification_install_progress_channel_description)
 			setShowBadge(false)
 		}
+		val installResult = NotificationChannel(
+			installResultChannelId,
+			context.getString(R.string.notification_install_result_channel_name),
+			NotificationManager.IMPORTANCE_HIGH
+		).apply {
+			description = context.getString(R.string.notification_install_result_channel_description)
+		}
 		notificationManager.createNotificationChannels(
-			listOf(updates, background, installProgress)
+			listOf(updates, background, installProgress, installResult)
 		)
 	}
 }

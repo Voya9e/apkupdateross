@@ -463,7 +463,14 @@
     <string name="release_type_pre_release">Предварительная</string>
     <string name="notification_install_progress_channel_name">Ход установки</string>
     <string name="notification_install_progress_channel_description">Текущий прогресс загрузки и установки.</string>
+    <string name="notification_install_result_channel_name">Уведомления об установке</string>
+    <string name="notification_install_result_channel_description">Запросы подтверждения и результаты фоновой установки.</string>
     <string name="notification_install_progress_title">Установка обновлений</string>
     <string name="notification_install_progress_message">Обработка %1$s</string>
     <string name="notification_install_progress_with_queue">Обработка %1$s (в очереди ещё %2$d)</string>
+    <string name="notification_install_confirm_title">Требуется подтверждение</string>
+    <string name="notification_install_confirm_message">Нажмите, чтобы подтвердить установку %1$s</string>
+    <string name="notification_install_result_title">Установка завершена</string>
+    <string name="notification_install_failed_title">Ошибка установки</string>
+    <string name="install_keep_open">Фоновая служба недоступна. Не закрывайте приложение до завершения операции.</string>
 </resources>

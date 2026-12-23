@@ -25,6 +25,20 @@ class InstallQueueManagerTest {
             .thenReturn(InstallExecutionResult.Dispatched)
     }
 
+    @Test fun pendingConfirmationSurvivesSuppressedNotification() = runBlocking {
+        dispatch(1)
+        val queue = queue()
+        queue.enqueue(app(1), InstallMethod.SESSION)
+        val intent = mock(Intent::class.java)
+        queue.onPendingUserAction(1, intent)
+        verify(notifier).showPendingConfirmation(1, "App1", intent)
+        assertSame(intent, queue.prompts.value[1])
+        assertTrue(queue.snapshot.value.activeTasks[1] is InstallTaskState.PendingUserAction)
+        log.emitStatus(AppInstallStatus(false, 1, false, InstallFailureReason.CANCELLED))
+        assertTrue(queue.prompts.value.isEmpty())
+        assertFalse(queue.snapshot.value.hasActiveWork)
+    }
+
     @Test fun saveProgressIsNotInstallationAndServiceFailureIsVisible() = runBlocking {
         val queue = queue()
         val done = CompletableDeferred<Unit>()
@@ -39,6 +53,17 @@ class InstallQueueManagerTest {
         job.join()
         assertFalse(queue.snapshot.value.hasActiveWork)
         verify(notifier, never()).showBackgroundSuccess(5, "App5")
+    }
+
+    @Test fun shizukuLostAfterEnqueueReportsFailureAndReleasesGate() = runBlocking {
+        `when`(installer.isShizukuAvailable()).thenReturn(true)
+        `when`(executor.execute(4, "test.4", Link.Empty, InstallMethod.SHIZUKU, true))
+            .thenReturn(InstallExecutionResult.Unavailable("Shizuku stopped"))
+        val queue = queue()
+        queue.enqueue(app(4), InstallMethod.SHIZUKU)!!.join()
+        verify(notifier).showBackgroundFailure(4, "App4", "Shizuku stopped")
+        assertFalse(queue.snapshot.value.hasActiveWork)
+        assertEquals(true, queue.tryWorkerTransfer { true })
     }
 
     @Test fun cancelledDownloadCanRetryOnlyAfterCleanup() = runBlocking {

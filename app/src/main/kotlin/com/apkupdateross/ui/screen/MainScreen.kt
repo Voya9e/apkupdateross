@@ -99,6 +99,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import org.koin.compose.koinInject
+import com.apkupdateross.util.InstallQueueManager
 import org.koin.androidx.compose.koinViewModel
 import kotlin.coroutines.CoroutineContext
 
@@ -146,6 +147,7 @@ fun MainScreen(mainViewModel: MainViewModel = koinViewModel()) {
 		ApplySystemBarColors()
 		DebugReleaseMigrationDialog(mainViewModel)
 		LocalPackageInstallDialog(mainViewModel)
+		InstallRecoveryDialog()
 		val isTv = LocalTvMode.current
 		val appContent: @Composable (Modifier) -> Unit = { modifier ->
 			Scaffold(
@@ -221,6 +223,27 @@ private fun DebugReleaseMigrationDialog(mainViewModel: MainViewModel) {
 			}
 		}
 	)
+}
+
+@Composable
+private fun InstallRecoveryDialog(queue: InstallQueueManager = koinInject()) {
+	val pending by queue.prompts.collectAsStateWithLifecycle()
+	val unavailable by queue.serviceUnavailable.collectAsStateWithLifecycle()
+	val snapshot by queue.snapshot.collectAsStateWithLifecycle()
+	val id = pending.keys.firstOrNull()
+	if (id != null) {
+		AlertDialog(
+			onDismissRequest = {},
+			title = { Text(stringResource(R.string.notification_install_confirm_title)) },
+			text = { Text(stringResource(R.string.notification_install_confirm_message, queue.label(id))) },
+			confirmButton = { Button(onClick = { queue.confirm(id) }) { Text(stringResource(R.string.install_cd)) } },
+			dismissButton = { TextButton(onClick = { queue.cancel(id) }) { Text(stringResource(R.string.settings_custom_repo_cancel)) } }
+		)
+	} else if (unavailable && snapshot.hasActiveWork) {
+		val snack = koinInject<SnackBar>()
+		val message = stringResource(R.string.install_keep_open)
+		LaunchedEffect(message) { snack.snackBar(message = com.apkupdateross.data.snack.TextSnack(message)) }
+	}
 }
 
 @Composable

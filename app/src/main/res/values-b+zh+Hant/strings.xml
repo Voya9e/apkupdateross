@@ -445,7 +445,14 @@
     <string name="card_action_4pda_excluded">4PDA：無討論串</string>
     <string name="notification_install_progress_channel_name">安裝進度</string>
     <string name="notification_install_progress_channel_description">正在進行的下載與安裝進度。</string>
+    <string name="notification_install_result_channel_name">安裝提醒</string>
+    <string name="notification_install_result_channel_description">待確認安裝提示與背景安裝結果。</string>
     <string name="notification_install_progress_title">正在安裝更新</string>
     <string name="notification_install_progress_message">正在處理 %1$s</string>
     <string name="notification_install_progress_with_queue">正在處理 %1$s（尚有 %2$d 個排隊中）</string>
+    <string name="notification_install_confirm_title">需要確認安裝</string>
+    <string name="notification_install_confirm_message">點按以確認安裝 %1$s</string>
+    <string name="notification_install_result_title">安裝完成</string>
+    <string name="notification_install_failed_title">安裝失敗</string>
+    <string name="install_keep_open">背景服務無法使用，請保持應用程式在前景直到工作完成。</string>
 </resources>

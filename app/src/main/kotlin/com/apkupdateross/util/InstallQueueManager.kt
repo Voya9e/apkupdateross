@@ -97,6 +97,11 @@ sealed interface InstallTerminalEvent {
 interface InstallResultNotifier {
 	fun isInForeground(): Boolean
 	fun showForegroundMessage(message: String, actionLabel: String? = null, action: (() -> Unit)? = null)
+	fun showPendingConfirmation(id: Int, appName: String, confirmationIntent: Intent)
+	fun cancelPendingConfirmation(id: Int)
+	fun showBackgroundSuccess(id: Int, appName: String)
+	fun showBackgroundFailure(id: Int, appName: String, reasonDetail: String)
+	fun launchConfirmationActivity(confirmationIntent: Intent)
 	fun startForegroundService(): Boolean
 }
 
@@ -117,6 +122,31 @@ class DefaultInstallResultNotifier(
 			TextSnack(message)
 		}
 		snackBar.snackBar(message = snack)
+	}
+
+	override fun showPendingConfirmation(id: Int, appName: String, confirmationIntent: Intent) {
+		notification.showPendingInstallConfirmationNotification(id, appName, confirmationIntent)
+	}
+
+	override fun cancelPendingConfirmation(id: Int) {
+		notification.cancelPendingInstallConfirmationNotification(id)
+	}
+
+	override fun showBackgroundSuccess(id: Int, appName: String) {
+		notification.showBackgroundInstallSuccessNotification(id, appName)
+	}
+
+	override fun showBackgroundFailure(id: Int, appName: String, reasonDetail: String) {
+		notification.showBackgroundInstallFailureNotification(id, appName, reasonDetail)
+	}
+
+	override fun launchConfirmationActivity(confirmationIntent: Intent) {
+		runCatching {
+			confirmationIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+			context.startActivity(confirmationIntent)
+		}.onFailure { error ->
+			Log.w(TAG, "Failed to launch install confirmation activity directly", error)
+		}
 	}
 
 	override fun startForegroundService(): Boolean {
@@ -157,6 +187,8 @@ class InstallQueueManager(
 
 	private val transfers = TransferGate()
 	private val awaiting = ConcurrentHashMap<Int, CompletableDeferred<AppInstallStatus>>()
+	private val _prompts = MutableStateFlow<Map<Int, Intent>>(emptyMap())
+	val prompts = _prompts.asStateFlow()
 	private val _serviceUnavailable = MutableStateFlow(false)
 	val serviceUnavailable = _serviceUnavailable.asStateFlow()
 
@@ -184,7 +216,8 @@ class InstallQueueManager(
 		}
 	}
 
-	private fun busy(id: Int) = activeJobs.containsKey(id) || id in snapshot.value.activeIds
+	private fun busy(id: Int) = activeJobs.containsKey(id) || id in snapshot.value.activeIds ||
+		id in prompts.value
 
 	@Synchronized fun enqueue(
 		update: AppUpdate,
@@ -243,18 +276,44 @@ class InstallQueueManager(
 			job.cancel()
 		} else if (task != null) {
 			discard(id)
+		} else if (_prompts.value.containsKey(id)) {
+			installer.finish(id)
+			installLog.emitStatus(AppInstallStatus(false, id, false, InstallFailureReason.CANCELLED))
 		}
 	}
 
 	private fun discard(id: Int) {
 		val removed = removeTask(id)
 		signatureConflictActions.remove(id)
+		clearPrompt(id)
 		if (removed != null) _terminalEvents.tryEmit(InstallTerminalEvent.Cancelled(id, removed.update))
 	}
 
 	@Synchronized fun cancelAll() {
 		bulkJob?.cancel()
 		snapshot.value.activeIds.toList().forEach(::cancel)
+	}
+
+	private fun clearPrompt(id: Int) {
+		_prompts.update { it - id }
+		notifier.cancelPendingConfirmation(id)
+	}
+
+	fun onPendingUserAction(id: Int, confirmationIntent: Intent) {
+		_prompts.update { it + (id to confirmationIntent) }
+		_snapshot.update { state ->
+			val task = state.activeTasks[id] ?: return@update state
+			state.copy(activeTasks = state.activeTasks + (id to InstallTaskState.PendingUserAction(task.update, confirmationIntent)))
+		}
+		if (notifier.isInForeground()) confirm(id)
+		else notifier.showPendingConfirmation(id, label(id), confirmationIntent)
+	}
+
+	fun label(id: Int) = snapshot.value.activeTasks[id]?.update?.name
+		?: stringer.get(R.string.app_name)
+
+	fun confirm(id: Int) {
+		if (notifier.isInForeground()) prompts.value[id]?.let { notifier.launchConfirmationActivity(Intent(it)) }
 	}
 
 	@Synchronized fun save(update: AppUpdate, block: suspend () -> Unit): Job? {
@@ -347,6 +406,7 @@ class InstallQueueManager(
 	}
 
 	private fun onSessionStatus(status: AppInstallStatus) {
+		clearPrompt(status.id)
 		awaiting[status.id]?.let {
 			it.complete(status)
 			return
@@ -368,11 +428,16 @@ class InstallQueueManager(
 		val removed = removeTask(id)
 		val update = removed?.update ?: fallbackUpdate
 		val hideAction = signatureConflictActions.remove(id)
+		clearPrompt(id)
 
 		if (success) {
 			if (update != null && emitUserFeedback) {
 				recordHistory(update, success = true, details = "")
-				notifier.showForegroundMessage(stringer.get(R.string.install_success, update.name))
+				if (notifier.isInForeground()) {
+					notifier.showForegroundMessage(stringer.get(R.string.install_success, update.name))
+				} else {
+					notifier.showBackgroundSuccess(id, update.name)
+				}
 			}
 			_terminalEvents.tryEmit(InstallTerminalEvent.Succeeded(id, update))
 		} else {
@@ -395,7 +460,7 @@ class InstallQueueManager(
 		if (recordHistory) {
 			recordHistory(update, success = false, details = detail)
 		}
-		run {
+		if (notifier.isInForeground()) {
 			val base = stringer.get(R.string.install_failure, update.name)
 			val message = if (detail.isNotBlank()) "$base — $detail" else base
 			if (reason == InstallFailureReason.SIGNATURE_CONFLICT && signatureHideAction != null) {
@@ -407,6 +472,8 @@ class InstallQueueManager(
 			} else {
 				notifier.showForegroundMessage(message)
 			}
+		} else {
+			notifier.showBackgroundFailure(update.id, update.name, detail)
 		}
 	}
 

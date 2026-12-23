@@ -488,7 +488,15 @@
     <string name="notification_install_progress_channel_id" translatable="false">installProgressChannel</string>
     <string name="notification_install_progress_channel_name">Installation progress</string>
     <string name="notification_install_progress_channel_description">Ongoing download and installation progress.</string>
+    <string name="notification_install_result_channel_id" translatable="false">installResultChannel</string>
+    <string name="notification_install_result_channel_name">Installation alerts</string>
+    <string name="notification_install_result_channel_description">Pending install confirmations and background installation results.</string>
     <string name="notification_install_progress_title">Installing updates</string>
     <string name="notification_install_progress_message">Processing %1$s</string>
     <string name="notification_install_progress_with_queue">Processing %1$s (%2$d more queued)</string>
+    <string name="notification_install_confirm_title">Confirmation required</string>
+    <string name="notification_install_confirm_message">Tap to confirm installing %1$s</string>
+    <string name="notification_install_result_title">Installation complete</string>
+    <string name="notification_install_failed_title">Installation failed</string>
+    <string name="install_keep_open">Background service unavailable. Keep the app open until the transfer finishes.</string>
 </resources>
