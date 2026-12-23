@@ -239,6 +239,9 @@ class UpdatesViewModel(
 	val isInstallingAll: StateFlow<Boolean> = installQueueManager.snapshot
 		.map { it.isBulkRunning }
 		.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+	val hasActiveInstalls: StateFlow<Boolean> = installQueueManager.snapshot
+		.map { it.hasActiveWork }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 	val selfUpdate: StateFlow<AppUpdate?> = _selfUpdate.asStateFlow()
 	val filterQuery: StateFlow<String> = _filterQuery.asStateFlow()
 

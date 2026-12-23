@@ -70,3 +70,6 @@ internal class InstallSessionLock(
 
     @Synchronized fun currentOwner(): Long = lease?.id?.toLong() ?: Long.MIN_VALUE
 }
+
+internal fun shouldRefreshOnRelease(enabled: Boolean, refreshing: Boolean, armed: Boolean, past: Boolean) =
+    enabled && !refreshing && armed && past

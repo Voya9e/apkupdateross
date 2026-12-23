@@ -27,7 +27,6 @@ import com.apkupdateross.ui.component.TvAwareIconButton as IconButton
 import com.apkupdateross.ui.component.TvAwareTextButton as TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +65,7 @@ import com.apkupdateross.ui.component.ExcludeDisabledIcon
 import com.apkupdateross.ui.component.ExcludeSystemIcon
 import com.apkupdateross.ui.component.FourPdaTopicBindingDialog
 import com.apkupdateross.ui.component.GridItem
+import com.apkupdateross.ui.component.HoldToRefreshBox
 import com.apkupdateross.ui.component.InstalledGrid
 import com.apkupdateross.ui.component.InstalledItem
 import com.apkupdateross.ui.component.LoadingGrid
@@ -75,6 +75,8 @@ import com.apkupdateross.viewmodel.AppsSortMode
 import com.apkupdateross.viewmodel.AppsViewModel
 import kotlinx.coroutines.delay
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
+import com.apkupdateross.util.InstallQueueManager
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,6 +87,7 @@ fun AppsScreen(
 	onInstallLocalPackage: ((Uri) -> Unit)? = null
 ) {
 	val state = viewModel.state.collectAsStateWithLifecycle().value
+	val queue by koinInject<InstallQueueManager>().snapshot.collectAsStateWithLifecycle()
 	val compactMode by viewModel.useCompactView.collectAsStateWithLifecycle()
 	val expandCardsByDefault by viewModel.expandCardsByDefault.collectAsStateWithLifecycle()
 	val portraitColumns by viewModel.portraitColumns.collectAsStateWithLifecycle()
@@ -137,7 +140,8 @@ fun AppsScreen(
 			} else null,
 			isBindAllRunning = bindAllProgress != null && bindAllProgress?.phase != "done"
 		)
-		PullToRefreshBox(
+		HoldToRefreshBox(
+			enabled = !queue.hasActiveWork,
 			isRefreshing = state is AppsUiState.Loading,
 			onRefresh = { viewModel.refresh() },
 			modifier = Modifier.fillMaxSize()

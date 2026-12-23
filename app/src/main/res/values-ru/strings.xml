@@ -472,6 +472,9 @@
     <string name="notification_install_confirm_message">Нажмите, чтобы подтвердить установку %1$s</string>
     <string name="notification_install_result_title">Установка завершена</string>
     <string name="notification_install_failed_title">Ошибка установки</string>
+    <string name="hold_to_refresh">Удерживайте для обновления</string>
+    <string name="release_to_refresh">Отпустите для обновления</string>
+    <string name="refreshing_updates">Обновление…</string>
     <string name="install_timeout">Время установки истекло. Проверьте установленную версию перед повтором.</string>
     <string name="install_interrupted">Установка %1$s прервана. Проверить версию и повторить попытку?</string>
     <string name="install_keep_open">Фоновая служба недоступна. Не закрывайте приложение до завершения операции.</string>

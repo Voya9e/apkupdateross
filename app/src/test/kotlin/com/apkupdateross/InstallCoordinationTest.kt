@@ -64,4 +64,12 @@ class InstallCoordinationTest {
         launch(start = CoroutineStart.UNDISPATCHED) { gate.run { awaitCancellation() } }.cancelAndJoin()
         assertEquals(1, gate.tryRun { 1 })
     }
+
+    @Test fun refreshRequiresArmingAndStillBeingPastThreshold() {
+        assertTrue(shouldRefreshOnRelease(true, false, true, true))
+        assertFalse(shouldRefreshOnRelease(true, false, false, true))
+        assertFalse(shouldRefreshOnRelease(true, false, true, false))
+        assertFalse(shouldRefreshOnRelease(false, false, true, true))
+        assertFalse(shouldRefreshOnRelease(true, true, true, true))
+    }
 }

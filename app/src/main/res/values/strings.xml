@@ -498,6 +498,9 @@
     <string name="notification_install_confirm_message">Tap to confirm installing %1$s</string>
     <string name="notification_install_result_title">Installation complete</string>
     <string name="notification_install_failed_title">Installation failed</string>
+    <string name="hold_to_refresh">Hold to refresh</string>
+    <string name="release_to_refresh">Release to refresh</string>
+    <string name="refreshing_updates">Refreshing…</string>
     <string name="install_timeout">Installation timed out. Check the installed version before retrying.</string>
     <string name="install_interrupted">Installation of %1$s was interrupted. Check the version and retry?</string>
     <string name="install_keep_open">Background service unavailable. Keep the app open until the transfer finishes.</string>

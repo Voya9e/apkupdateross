@@ -22,7 +22,6 @@ import com.apkupdateross.ui.component.TvAwareButton as Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import com.apkupdateross.ui.component.TvAwareTextButton as TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +66,7 @@ import com.apkupdateross.ui.component.DefaultErrorScreen
 import com.apkupdateross.ui.component.DownloadChoiceDialog
 import com.apkupdateross.ui.component.EmptyGrid
 import com.apkupdateross.ui.component.GridItem
+import com.apkupdateross.ui.component.HoldToRefreshBox
 import com.apkupdateross.ui.component.InstalledGrid
 import com.apkupdateross.ui.component.LoadingGrid
 import com.apkupdateross.ui.component.RefreshIcon
@@ -108,6 +108,7 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 	val state by viewModel.state.collectAsStateWithLifecycle()
 	val isRefreshing = viewModel.isRefreshing.collectAsStateWithLifecycle().value
 	val isInstallingAll = viewModel.isInstallingAll.collectAsStateWithLifecycle().value
+	val hasActiveInstalls by viewModel.hasActiveInstalls.collectAsStateWithLifecycle()
 	val selfUpdate = viewModel.selfUpdate.collectAsStateWithLifecycle().value
 	val loadingSources by viewModel.loadingSources.collectAsStateWithLifecycle()
 	val failedSources by viewModel.failedSources.collectAsStateWithLifecycle()
@@ -147,9 +148,10 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 				onSelectSortMode = viewModel::setSortMode
 			)
 		}
-		PullToRefreshBox(
+		HoldToRefreshBox(
 			isRefreshing = isRefreshing,
 			onRefresh = { viewModel.refresh() },
+			enabled = !isInstallingAll && !hasActiveInstalls,
 			modifier = Modifier.fillMaxSize()
 		) {
 			state.onLoading {
