@@ -28,6 +28,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +58,8 @@ import kotlin.math.roundToInt
 
 sealed interface HoldRefreshPhase {
 	data object Idle : HoldRefreshPhase
-	data class Pulling(val fraction: Float) : HoldRefreshPhase
-	data class Holding(val progress: Float) : HoldRefreshPhase
+	data object Pulling : HoldRefreshPhase
+	class Holding(val progress: () -> Float) : HoldRefreshPhase
 	data object Armed : HoldRefreshPhase
 	data object Refreshing : HoldRefreshPhase
 }
@@ -76,16 +79,21 @@ class HoldToRefreshState internal constructor(
 	internal val holdProgress = Animatable(0f)
 	internal var isArmed by mutableStateOf(false)
 
-	val isPastThreshold: Boolean
-		get() = pullOffsetPx.value >= thresholdPx
+	val isPastThreshold by derivedStateOf { pullOffsetPx.value >= thresholdPx }
 
-	fun phase(isRefreshing: Boolean): HoldRefreshPhase = when {
-		isRefreshing -> HoldRefreshPhase.Refreshing
-		isArmed -> HoldRefreshPhase.Armed
-		isPastThreshold -> HoldRefreshPhase.Holding(holdProgress.value)
-		pullOffsetPx.value > 2f -> HoldRefreshPhase.Pulling((pullOffsetPx.value / thresholdPx).coerceIn(0f, 1f))
-		else -> HoldRefreshPhase.Idle
+	// Read the animated fraction only inside the indicator, not in the screen or grid.
+	private val holding = HoldRefreshPhase.Holding { holdProgress.value }
+	private val gesturePhase by derivedStateOf {
+		when {
+			isArmed && isPastThreshold -> HoldRefreshPhase.Armed
+			isPastThreshold -> holding
+			pullOffsetPx.value > 2f -> HoldRefreshPhase.Pulling
+			else -> HoldRefreshPhase.Idle
+		}
 	}
+
+	fun phase(isRefreshing: Boolean): HoldRefreshPhase =
+		if (isRefreshing) HoldRefreshPhase.Refreshing else gesturePhase
 
 	internal fun applyDragDelta(deltaY: Float) {
 		val next = (pullOffsetPx.value + deltaY * DRAG_RESISTANCE).coerceIn(0f, maxPullPx)
@@ -116,6 +124,16 @@ class HoldToRefreshState internal constructor(
 	}
 }
 
+@Composable
+fun rememberHoldToRefreshState(
+	threshold: Dp = DEFAULT_PULL_THRESHOLD
+): HoldToRefreshState {
+	val density = LocalDensity.current
+	val thresholdPx = with(density) { threshold.toPx() }
+	val scope = rememberCoroutineScope()
+	return remember(thresholdPx, scope) { HoldToRefreshState(thresholdPx, scope) }
+}
+
 /**
  * Pull-to-refresh container that requires pulling past [threshold] and holding for
  * [holdDurationMillis] before arming a refresh, preventing accidental refreshes while scrolling.
@@ -128,15 +146,13 @@ fun HoldToRefreshBox(
 	enabled: Boolean = true,
 	threshold: Dp = DEFAULT_PULL_THRESHOLD,
 	holdDurationMillis: Long = DEFAULT_HOLD_DURATION_MS,
+	state: HoldToRefreshState = rememberHoldToRefreshState(threshold = threshold),
+	showFloatingIndicator: Boolean = true,
 	content: @Composable BoxScope.() -> Unit
 ) {
-	val density = LocalDensity.current
-	val thresholdPx = with(density) { threshold.toPx() }
 	val haptic = LocalHapticFeedback.current
-	val scope = rememberCoroutineScope()
-	val state = remember(thresholdPx, scope) { HoldToRefreshState(thresholdPx, scope) }
 
-	LaunchedEffect(state.isPastThreshold, enabled, isRefreshing) {
+	LaunchedEffect(state, state.isPastThreshold, enabled, isRefreshing, holdDurationMillis) {
 		if (state.isPastThreshold && enabled && !isRefreshing) {
 			state.isArmed = false
 			state.holdProgress.snapTo(0f)
@@ -155,7 +171,7 @@ fun HoldToRefreshBox(
 		}
 	}
 
-	LaunchedEffect(isRefreshing, enabled) {
+	LaunchedEffect(state, isRefreshing, enabled) {
 		if (!isRefreshing && state.pullOffsetPx.value > 0f) {
 			state.resetWithSpring()
 		}
@@ -194,7 +210,7 @@ fun HoldToRefreshBox(
 		}
 	}
 
-	val phase = state.phase(isRefreshing)
+	val phase = if (enabled || isRefreshing) state.phase(isRefreshing) else HoldRefreshPhase.Idle
 
 	Box(
 		modifier = modifier
@@ -203,25 +219,37 @@ fun HoldToRefreshBox(
 	) {
 		content()
 
-		AnimatedVisibility(
-			visible = phase !is HoldRefreshPhase.Idle,
-			enter = fadeIn(tween(120)),
-			exit = fadeOut(tween(160)),
-			modifier = Modifier
-				.align(Alignment.TopCenter)
-				.padding(top = 10.dp)
-				.offset {
-					val visualOffset = if (phase is HoldRefreshPhase.Refreshing) {
-						0
-					} else {
-						(state.pullOffsetPx.value * 0.28f).roundToInt()
+		// Remove the overlay immediately when the grid button takes over.
+		if (showFloatingIndicator) {
+			val displayPhase = rememberLastRefreshPhase(phase)
+			AnimatedVisibility(
+				visible = phase !is HoldRefreshPhase.Idle,
+				enter = fadeIn(tween(120)),
+				exit = fadeOut(tween(160)),
+				modifier = Modifier
+					.align(Alignment.TopCenter)
+					.padding(top = 10.dp)
+					.offset {
+						val visualOffset = if (phase is HoldRefreshPhase.Refreshing) {
+							0
+						} else {
+							(state.pullOffsetPx.value * 0.28f).roundToInt()
+						}
+						IntOffset(0, visualOffset)
 					}
-					IntOffset(0, visualOffset)
-				}
-		) {
-			HoldToRefreshIndicator(phase = phase)
+			) {
+				HoldToRefreshIndicator(phase = displayPhase)
+			}
 		}
 	}
+}
+
+@Composable
+internal fun rememberLastRefreshPhase(phase: HoldRefreshPhase): HoldRefreshPhase {
+	var previous by remember { mutableStateOf<HoldRefreshPhase>(HoldRefreshPhase.Refreshing) }
+	if (phase == HoldRefreshPhase.Idle) return previous
+	SideEffect { previous = phase }
+	return phase
 }
 
 @Composable
@@ -245,66 +273,86 @@ private fun HoldToRefreshIndicator(phase: HoldRefreshPhase) {
 		shadowElevation = 4.dp,
 		border = BorderStroke(1.dp, borderColor)
 	) {
-		Row(
-			modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.spacedBy(8.dp)
-		) {
-			when (phase) {
-				is HoldRefreshPhase.Refreshing -> {
-					CircularProgressIndicator(
-						modifier = Modifier.size(16.dp),
-						strokeWidth = 2.dp,
-						color = accentColor
-					)
-					Text(
-						text = stringResource(R.string.refreshing_updates),
-						style = MaterialTheme.typography.labelMedium,
-						color = ApkTheme.colors.textPrimary
-					)
-				}
-				is HoldRefreshPhase.Armed -> {
-					Icon(
-						imageVector = Icons.Default.Check,
-						contentDescription = null,
-						tint = accentColor,
-						modifier = Modifier.size(16.dp)
-					)
-					Text(
-						text = stringResource(R.string.release_to_refresh),
-						style = MaterialTheme.typography.labelMedium,
-						color = accentColor
-					)
-				}
-				is HoldRefreshPhase.Holding -> {
-					CircularProgressIndicator(
-						progress = { phase.progress },
-						modifier = Modifier.size(16.dp),
-						strokeWidth = 2.dp,
-						color = accentColor,
-						trackColor = ApkTheme.colors.divider
-					)
-					Text(
-						text = stringResource(R.string.hold_to_refresh),
-						style = MaterialTheme.typography.labelMedium,
-						color = ApkTheme.colors.textPrimary
-					)
-				}
-				is HoldRefreshPhase.Pulling -> {
-					Icon(
-						imageVector = Icons.Default.Refresh,
-						contentDescription = null,
-						tint = ApkTheme.colors.textSecondary,
-						modifier = Modifier.size(16.dp)
-					)
-					Text(
-						text = stringResource(R.string.hold_to_refresh),
-						style = MaterialTheme.typography.labelMedium,
-						color = ApkTheme.colors.textSecondary
-					)
-				}
-				HoldRefreshPhase.Idle -> Unit
+		HoldToRefreshPhaseContent(
+			phase = phase,
+			modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+		)
+	}
+}
+
+@Composable
+fun HoldToRefreshPhaseContent(
+	phase: HoldRefreshPhase,
+	modifier: Modifier = Modifier
+) {
+	val accentColor = ApkTheme.colors.accent
+	Row(
+		modifier = modifier,
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(8.dp)
+	) {
+		when (phase) {
+			is HoldRefreshPhase.Refreshing -> {
+				CircularProgressIndicator(
+					modifier = Modifier.size(16.dp),
+					strokeWidth = 2.dp,
+					color = accentColor
+				)
+				Text(
+					text = stringResource(R.string.refreshing_updates),
+					style = MaterialTheme.typography.labelMedium,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					color = ApkTheme.colors.textPrimary
+				)
 			}
+			is HoldRefreshPhase.Armed -> {
+				Icon(
+					imageVector = Icons.Default.Check,
+					contentDescription = null,
+					tint = accentColor,
+					modifier = Modifier.size(16.dp)
+				)
+				Text(
+					text = stringResource(R.string.release_to_refresh),
+					style = MaterialTheme.typography.labelMedium,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					color = accentColor
+				)
+			}
+			is HoldRefreshPhase.Holding -> {
+				CircularProgressIndicator(
+					progress = phase.progress,
+					modifier = Modifier.size(16.dp),
+					strokeWidth = 2.dp,
+					color = accentColor,
+					trackColor = ApkTheme.colors.divider
+				)
+				Text(
+					text = stringResource(R.string.hold_to_refresh),
+					style = MaterialTheme.typography.labelMedium,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					color = ApkTheme.colors.textPrimary
+				)
+			}
+			is HoldRefreshPhase.Pulling -> {
+				Icon(
+					imageVector = Icons.Default.Refresh,
+					contentDescription = null,
+					tint = ApkTheme.colors.textSecondary,
+					modifier = Modifier.size(16.dp)
+				)
+				Text(
+					text = stringResource(R.string.hold_to_refresh),
+					style = MaterialTheme.typography.labelMedium,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					color = ApkTheme.colors.textSecondary
+				)
+			}
+			HoldRefreshPhase.Idle -> Unit
 		}
 	}
 }

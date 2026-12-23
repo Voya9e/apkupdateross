@@ -35,7 +35,7 @@ android {
         val major = 1
         val minor = 5
         val patch = 0
-        val revision = 1
+        val revision = 2
         val currentVersion = "$major.$minor.$patch-r$revision"
 
         // Keep the existing CI numbering scheme for explicitly numbered builds.

@@ -99,10 +99,52 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import com.apkupdateross.ui.component.rememberLastRefreshPhase
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.runtime.derivedStateOf
+import com.apkupdateross.ui.component.HoldRefreshPhase
+import com.apkupdateross.ui.component.HoldToRefreshPhaseContent
+import com.apkupdateross.ui.component.rememberHoldToRefreshState
 import java.util.Locale
+
+private const val INSTALL_ALL_KEY = "action:install-all"
+
+internal fun isInstallButtonVisible(top: Int, height: Int, start: Int, end: Int): Boolean {
+	if (height <= 0 || end <= start) return false
+	val visible = minOf(top + height, end) - maxOf(top, start)
+	return visible * 4 >= height * 3
+}
+
+internal enum class RefreshHost { BUTTON, FLOATING, NONE }
+
+internal fun refreshHost(busy: Boolean, count: Int, buttonVisible: Boolean): RefreshHost = when {
+	busy -> RefreshHost.NONE
+	count > 0 && buttonVisible -> RefreshHost.BUTTON
+	else -> RefreshHost.FLOATING
+}
+
+internal fun canUseInstallButton(cancelling: Boolean, count: Int, active: Boolean, settled: Boolean) =
+	cancelling || (count > 0 && !active && settled)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,13 +164,26 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 	val uriHandler = LocalUriHandler.current
 	val visibleUpdates = (state as? UpdatesUiState.Success)?.updates.orEmpty()
 	val installAllCount = viewModel.installAllCount(visibleUpdates)
+	val refreshState = rememberHoldToRefreshState()
+	val busy = isInstallingAll || hasActiveInstalls
+	val buttonVisible by remember(gridState) {
+		derivedStateOf {
+			val layout = gridState.layoutInfo
+			val item = layout.visibleItemsInfo.firstOrNull { it.key == INSTALL_ALL_KEY }
+			item != null && isInstallButtonVisible(
+				item.offset.y, item.size.height, layout.viewportStartOffset, layout.viewportEndOffset
+			)
+		}
+	}
+	val host = refreshHost(busy, installAllCount, buttonVisible)
+	val refreshPhase = if (busy) HoldRefreshPhase.Idle else refreshState.phase(isRefreshing)
 
 	LaunchedEffect(Unit) {
 		viewModel.onScreenEntered()
 	}
 
 	AppScreen {
-		UpdatesTopBar(viewModel)
+		UpdatesTopBar(viewModel, refreshEnabled = !busy)
 		SelfUpdateDialog(
 			update = selfUpdate,
 			onUpdate = {
@@ -154,7 +209,9 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 		HoldToRefreshBox(
 			isRefreshing = isRefreshing,
 			onRefresh = { viewModel.refresh() },
-			enabled = !isInstallingAll && !hasActiveInstalls,
+			enabled = !busy,
+			state = refreshState,
+			showFloatingIndicator = host == RefreshHost.FLOATING,
 			modifier = Modifier.fillMaxSize()
 		) {
 			state.onLoading {
@@ -181,6 +238,8 @@ fun UpdatesScreen(viewModel: UpdatesViewModel) {
 						gridState = gridState,
 						installAllCount = installAllCount,
 						isInstallingAll = isInstallingAll,
+						refreshPhase = if (host == RefreshHost.BUTTON) refreshPhase else HoldRefreshPhase.Idle,
+						refreshActive = isRefreshing || refreshPhase != HoldRefreshPhase.Idle,
 						onInstallAll = { viewModel.installAll(visibleUpdates) },
 						onCancelInstallAll = { viewModel.cancelInstallAll() }
 					)
@@ -247,7 +306,7 @@ private fun SelfUpdateDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UpdatesTopBar(viewModel: UpdatesViewModel) {
+fun UpdatesTopBar(viewModel: UpdatesViewModel, refreshEnabled: Boolean = true) {
 	var isSearchMode by rememberSaveable { mutableStateOf(false) }
 	val query by viewModel.filterQuery.collectAsStateWithLifecycle()
 	val focusRequester = remember { FocusRequester() }
@@ -324,7 +383,7 @@ fun UpdatesTopBar(viewModel: UpdatesViewModel) {
 					)
 				}
 			} else {
-				IconButton(onClick = { viewModel.refresh() }) {
+				IconButton(enabled = refreshEnabled, onClick = { viewModel.refresh() }) {
 					RefreshIcon(stringResource(R.string.refresh_updates))
 				}
 			}
@@ -341,6 +400,8 @@ fun Grid(
 	gridState: LazyGridState,
 	installAllCount: Int,
 	isInstallingAll: Boolean,
+	refreshPhase: HoldRefreshPhase,
+	refreshActive: Boolean,
 	onInstallAll: () -> Unit,
 	onCancelInstallAll: () -> Unit
 ) {
@@ -406,12 +467,17 @@ fun Grid(
 		state = gridState
 	) {
 		if (installAllCount > 0 || isInstallingAll) {
-			item(span = { GridItemSpan(maxLineSpan) }) {
-				InstallAllButton(
-					count = installAllCount,
-					isInstalling = isInstallingAll,
-					onClick = if (isInstallingAll) onCancelInstallAll else onInstallAll
-				)
+			item(key = INSTALL_ALL_KEY, span = { GridItemSpan(maxLineSpan) }) {
+				// On handoff discard the outgoing capsule instead of fading two indicators at once.
+				key(isInstallingAll, refreshActive && refreshPhase == HoldRefreshPhase.Idle) {
+					InstallAllButton(
+						count = installAllCount,
+						isInstalling = isInstallingAll,
+						refreshPhase = refreshPhase,
+						refreshActive = refreshActive,
+						onClick = if (isInstallingAll) onCancelInstallAll else onInstallAll
+					)
+				}
 			}
 		}
 		if (sortMode == UpdatesSortMode.SOURCE) {
@@ -585,57 +651,114 @@ private fun downloadUpdate(
 private fun InstallAllButton(
 	count: Int,
 	isInstalling: Boolean,
+	refreshPhase: HoldRefreshPhase,
+	refreshActive: Boolean,
 	onClick: () -> Unit
 ) {
 	val enabled = count > 0 || isInstalling
+	val isRefreshMorph = !isInstalling && refreshPhase !is HoldRefreshPhase.Idle
+	val isArmed = refreshPhase is HoldRefreshPhase.Armed
+	val displayPhase = rememberLastRefreshPhase(refreshPhase)
+	val transition = updateTransition(isRefreshMorph, label = "installAllMorph")
+	val canClick = canUseInstallButton(
+		isInstalling, count, refreshActive,
+		!transition.currentState && !transition.targetState && !transition.isRunning
+	)
 	val accentColor = if (isInstalling) ApkTheme.colors.error else ApkTheme.colors.accent
-	val containerColor = when {
+	val targetContainerColor = when {
 		isInstalling -> ApkTheme.colors.error.copy(alpha = 0.16f)
+		isRefreshMorph && isArmed -> ApkTheme.colors.surfaceHighlight
+		isRefreshMorph -> ApkTheme.colors.surfaceElevated
 		enabled -> ApkTheme.colors.surfaceHighlight
 		else -> ApkTheme.colors.surfaceSecondary
 	}
-	Surface(
-		modifier = Modifier
-			.fillMaxWidth()
-			.tvFocusOutline(ApkTheme.shapes.lg, enabled),
-		shape = ApkTheme.shapes.lg,
-		color = containerColor,
-		contentColor = if (enabled) accentColor else ApkTheme.colors.disabled,
-		border = androidx.compose.foundation.BorderStroke(
-			1.dp,
-			if (enabled) accentColor.copy(alpha = 0.42f) else ApkTheme.colors.divider
-		)
+	val targetBorderColor = when {
+		isInstalling -> accentColor.copy(alpha = 0.42f)
+		isRefreshMorph && isArmed -> accentColor.copy(alpha = 0.55f)
+		isRefreshMorph -> ApkTheme.colors.divider
+		enabled -> accentColor.copy(alpha = 0.42f)
+		else -> ApkTheme.colors.divider
+	}
+	val containerColor by animateColorAsState(
+		targetValue = targetContainerColor,
+		animationSpec = tween(220),
+		label = "installAllContainerColor"
+	)
+	val borderColor by animateColorAsState(
+		targetValue = targetBorderColor,
+		animationSpec = tween(220),
+		label = "installAllBorderColor"
+	)
+	val shadowElevation by animateDpAsState(
+		targetValue = if (isRefreshMorph) 4.dp else 0.dp,
+		animationSpec = tween(220),
+		label = "installAllShadowElevation"
+	)
+	// Reserve space for both labels even at large font scales.
+	val typography = MaterialTheme.typography
+	val slotHeight = with(LocalDensity.current) {
+		maxOf(48.dp, typography.labelLarge.lineHeight.toDp() + 24.dp,
+			typography.labelMedium.lineHeight.toDp() + 16.dp)
+	}
+
+	Box(
+		modifier = Modifier.fillMaxWidth().height(slotHeight),
+		contentAlignment = Alignment.Center
 	) {
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.clickable(enabled = enabled, onClick = onClick)
-				.padding(horizontal = 16.dp, vertical = 12.dp),
-			horizontalArrangement = Arrangement.Center,
-			verticalAlignment = Alignment.CenterVertically
+		Surface(
+			modifier = Modifier.tvFocusOutline(ApkTheme.shapes.lg, canClick),
+			shape = ApkTheme.shapes.lg,
+			color = containerColor,
+			contentColor = if (enabled) accentColor else ApkTheme.colors.disabled,
+			shadowElevation = shadowElevation,
+			border = BorderStroke(1.dp, borderColor)
 		) {
-			if (isInstalling) {
-				CircularProgressIndicator(
-					Modifier.size(18.dp),
-					color = accentColor,
-					strokeWidth = 2.dp
-				)
-			} else {
-				Icon(
-					painter = painterResource(R.drawable.ic_install),
-					contentDescription = null,
-					modifier = Modifier.size(18.dp)
-				)
-			}
-			Spacer(Modifier.width(8.dp))
-			Text(
-				text = when {
-					isInstalling -> stringResource(R.string.settings_custom_repo_cancel)
-					count > 0 -> "${stringResource(R.string.update_all)} ($count)"
-					else -> stringResource(R.string.update_all)
+			transition.AnimatedContent(
+				modifier = Modifier.clickable(enabled = canClick, onClick = onClick),
+				transitionSpec = {
+					val enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180))
+					val exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140))
+					(enter togetherWith exit).using(SizeTransform { _, _ ->
+						spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+					})
 				},
-				style = MaterialTheme.typography.labelLarge
-			)
+				contentAlignment = Alignment.Center
+			) { showRefresh ->
+				if (showRefresh) {
+					HoldToRefreshPhaseContent(displayPhase, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+				} else {
+					Row(
+						modifier = Modifier.fillMaxWidth().height(slotHeight).padding(horizontal = 16.dp),
+						horizontalArrangement = Arrangement.Center,
+						verticalAlignment = Alignment.CenterVertically
+					) {
+						if (isInstalling) {
+							CircularProgressIndicator(
+								Modifier.size(18.dp),
+								color = accentColor,
+								strokeWidth = 2.dp
+							)
+						} else {
+							Icon(
+								painter = painterResource(R.drawable.ic_install),
+								contentDescription = null,
+								modifier = Modifier.size(18.dp)
+							)
+						}
+						Spacer(Modifier.width(8.dp))
+						Text(
+							text = when {
+								isInstalling -> stringResource(R.string.settings_custom_repo_cancel)
+								count > 0 -> "${stringResource(R.string.update_all)} ($count)"
+								else -> stringResource(R.string.update_all)
+							},
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+							style = MaterialTheme.typography.labelLarge
+						)
+					}
+				}
+			}
 		}
 	}
 }
