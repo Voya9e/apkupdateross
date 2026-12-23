@@ -443,4 +443,9 @@
     <string name="fourpda_topic_excluded_hint">此应用已标记为没有对应的 4PDA 主题帖，检查 4PDA 更新时会跳过。你可以选择下方的主题帖进行关联，或点按“删除”重置。</string>
     <string name="fourpda_topic_excluded">检查 4PDA 时已跳过 %1$s</string>
     <string name="card_action_4pda_excluded">4PDA：无主题帖</string>
+    <string name="notification_install_progress_channel_name">安装进度</string>
+    <string name="notification_install_progress_channel_description">正在进行的下载与安装进度。</string>
+    <string name="notification_install_progress_title">正在安装更新</string>
+    <string name="notification_install_progress_message">正在处理 %1$s</string>
+    <string name="notification_install_progress_with_queue">正在处理 %1$s（还有 %2$d 个排队中）</string>
 </resources>

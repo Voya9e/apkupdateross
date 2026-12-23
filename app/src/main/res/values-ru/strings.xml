@@ -461,4 +461,9 @@
     <string name="release_type_beta">Бета</string>
     <string name="release_type_alpha">Альфа</string>
     <string name="release_type_pre_release">Предварительная</string>
+    <string name="notification_install_progress_channel_name">Ход установки</string>
+    <string name="notification_install_progress_channel_description">Текущий прогресс загрузки и установки.</string>
+    <string name="notification_install_progress_title">Установка обновлений</string>
+    <string name="notification_install_progress_message">Обработка %1$s</string>
+    <string name="notification_install_progress_with_queue">Обработка %1$s (в очереди ещё %2$d)</string>
 </resources>

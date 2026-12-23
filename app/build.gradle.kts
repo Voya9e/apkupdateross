@@ -108,6 +108,13 @@ tasks.configureEach {
     }
 }
 
+// Load the test agent at JVM startup. Some CI sandboxes disallow dynamic attachment.
+val mockitoAgent by configurations.creating
+val mockito = "org.mockito:mockito-core:5.14.2"
+tasks.withType<Test>().configureEach {
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-javaagent:${mockitoAgent.singleFile}") })
+}
+
 dependencies {
 
     implementation("androidx.activity:activity-compose:1.9.3")
@@ -138,6 +145,8 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation(mockito)
+    mockitoAgent(mockito) { isTransitive = false }
 
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.8")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")

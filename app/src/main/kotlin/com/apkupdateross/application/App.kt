@@ -4,7 +4,8 @@ import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.apkupdateross.di.mainModule
-import com.apkupdateross.util.Downloader
+import com.apkupdateross.util.AppForegroundMonitor
+import com.apkupdateross.util.InstallQueueManager
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
@@ -23,8 +24,9 @@ class App : Application(), ImageLoaderFactory, KoinComponent {
 			modules(mainModule)
 		}
 
-		// Ensure leftover downloaded APKs are cleared on app start
-		get<Downloader>().cleanup()
+		registerActivityLifecycleCallbacks(get<AppForegroundMonitor>())
+
+		get<InstallQueueManager>().ensureStarted()
 	}
 
 	override fun newImageLoader() = ImageLoader

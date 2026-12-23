@@ -24,6 +24,11 @@ import com.apkupdateross.util.Badger
 import com.apkupdateross.util.DownloadStorage
 import com.apkupdateross.util.Downloader
 import com.apkupdateross.util.InstallLog
+import com.apkupdateross.util.InstallMethod
+import com.apkupdateross.util.InstallQueueManager
+import com.apkupdateross.util.InstallTaskState
+import com.apkupdateross.util.isSaving
+import com.apkupdateross.util.InstallTerminalEvent
 import com.apkupdateross.util.SessionInstaller
 import com.apkupdateross.util.SnackBar
 import com.apkupdateross.util.Stringer
@@ -34,6 +39,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -51,7 +58,8 @@ class SearchViewModel(
     snackBar: SnackBar,
     stringer: Stringer,
     installLog: InstallLog,
-    private val fourPdaRepository: FourPdaRepository? = null
+    private val fourPdaRepository: FourPdaRepository? = null,
+    private val installQueueManager: InstallQueueManager
 ) : InstallViewModel(downloader, installer, installExecutor, prefs, snackBar, stringer, installLog, downloadStorage) {
 
     private val mutex = Mutex()
@@ -70,16 +78,42 @@ class SearchViewModel(
     @Volatile private var lastQuery: String = ""
 
     init {
-        subscribeToInstallStatus { _state.value.updates().flatMap { it.updates } }
-        subscribeToInstallProgress { progress ->
+        installQueueManager.snapshot.onEach { queue ->
             _state.update { current ->
-                if (current is SearchUiState.Success) {
-                    val hasTarget = current.updates.any { group -> group.updates.any { it.id == progress.id } }
-                    if (hasTarget) SearchUiState.Success(current.updates.toMutableList().setProgress(progress))
-                    else current
-                } else current
+                if (current !is SearchUiState.Success) return@update current
+                var changed = false
+                val updatedGroups = current.updates.map { group ->
+                    val updatedEntries = group.updates.map { entry ->
+                        val task = queue.activeTasks[entry.id]
+                        val isInstalling = task != null && !task.isSaving
+                        val progress = (task as? InstallTaskState.Running)?.progress ?: 0L
+                        val total = (task as? InstallTaskState.Running)?.total?.takeIf { it > 0L } ?: entry.total
+                        if (entry.isInstalling != isInstalling || entry.isDownloading != task.isSaving || entry.progress != progress || entry.total != total) {
+                            changed = true
+                            entry.copy(isInstalling = isInstalling, isDownloading = task.isSaving, progress = progress, total = total)
+                        } else {
+                            entry
+                        }
+                    }
+                    if (updatedEntries !== group.updates) group.copy(updates = updatedEntries) else group
+                }
+                if (changed) SearchUiState.Success(updatedGroups) else current
             }
-        }
+        }.launchIn(viewModelScope)
+
+        installQueueManager.terminalEvents.onEach { event ->
+            when (event) {
+                is InstallTerminalEvent.Succeeded -> finishInstall(event.id)
+                is InstallTerminalEvent.Failed,
+                is InstallTerminalEvent.Cancelled -> {
+                    _state.update { current ->
+                        if (current is SearchUiState.Success) {
+                            SearchUiState.Success(current.updates.toMutableList().setIsInstalling(event.id, false))
+                        } else current
+                    }
+                }
+            }
+        }.launchIn(viewModelScope)
     }
 
     private fun loadSavedFilters(): Set<SearchSourceFilter> {
@@ -238,7 +272,8 @@ class SearchViewModel(
     }
 
     override fun cancelInstall(id: Int) = viewModelScope.launchWithMutex(mutex, Dispatchers.IO) {
-        activeJobs.remove(id)?.cancel()
+
+        installQueueManager.cancel(id)
         _state.update { current ->
             if (current is SearchUiState.Success) {
                 SearchUiState.Success(
@@ -246,8 +281,7 @@ class SearchViewModel(
                 )
             } else current
         }
-        cancelDownload(id)
-        installer.finish(id)
+
     }
 
     override fun finishInstall(id: Int) = viewModelScope.launchWithMutex(mutex, Dispatchers.IO) {
@@ -262,69 +296,37 @@ class SearchViewModel(
             } else current
         }
         newSize?.let { badger.changeSearchBadge(it.toString()) }
-        clearDownload(id)
-        installer.finish(id)
+
+
     }
 
     override fun downloadAndRootInstall(update: AppUpdate): Job =
-        trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-            _state.update { current ->
-                if (current is SearchUiState.Success) SearchUiState.Success(current.updates.toMutableList().setIsInstalling(update.id, true))
-                else current
-            }
-            downloadAndRootInstall(update.id, update.packageName, update.link)
-        })
+        installQueueManager.enqueue(update, InstallMethod.ROOT) ?: viewModelScope.launch {}
 
     override fun downloadAndInstall(update: AppUpdate): Job =
-        trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-            if(installer.checkPermission()) {
-                _state.update { current ->
-                    if (current is SearchUiState.Success) SearchUiState.Success(current.updates.toMutableList().setIsInstalling(update.id, true))
-                    else current
-                }
-                downloadAndInstall(update.id, update.packageName, update.link)
-            }
-        })
+        installQueueManager.enqueue(update, InstallMethod.SESSION) ?: viewModelScope.launch {}
 
     override fun downloadAndShizukuInstall(update: AppUpdate): Job =
-        trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-            _state.update { current ->
-                if (current is SearchUiState.Success) SearchUiState.Success(current.updates.toMutableList().setIsInstalling(update.id, true))
-                else current
-            }
-            downloadAndShizukuInstall(update.id, update.packageName, update.link)
-        })
+        installQueueManager.enqueue(update, InstallMethod.SHIZUKU) ?: viewModelScope.launch {}
 
     suspend fun loadFourPdaPostNotes(postId: Long): String? =
         fourPdaRepository?.loadPostNotes(postId)
 
     fun downloadToStorage(update: AppUpdate) {
-        trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-            _state.update { current ->
-                if (current is SearchUiState.Success) SearchUiState.Success(current.updates.toMutableList().setIsDownloading(update.id, true))
-                else current
-            }
+        installQueueManager.save(update) {
             try {
-                runCatching {
-                    when (val link = update.link) {
-                        is Link.Url -> saveStream(update, link)
-                        is Link.Xapk -> saveStream(update, link.link, forceSplitPackage = true)
-                        is Link.Play -> savePlayFiles(update, link)
-                        else -> snackBar.snackBar(viewModelScope, TextSnack(stringer.get(R.string.download_not_supported_for_source)))
-                    }
-                }.onFailure {
-                    if (it !is CancellationException) {
-                        Log.e("SearchViewModel", "Error in downloadToStorage", it)
-                    }
+                when (val link = update.link) {
+                    is Link.Url -> saveStream(update, link)
+                    is Link.Xapk -> saveStream(update, link.link, forceSplitPackage = true)
+                    is Link.Play -> savePlayFiles(update, link)
+                    else -> snackBar.snackBar(message = TextSnack(stringer.get(R.string.download_not_supported_for_source)))
                 }
-            } finally {
-                _state.update { current ->
-                    if (current is SearchUiState.Success) SearchUiState.Success(current.updates.toMutableList().setIsDownloading(update.id, false))
-                    else current
-                }
-                clearDownload(update.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("SearchViewModel", "Download failed", error)
+                snackBar.snackBar(message = TextSnack(stringer.get(R.string.download_failure_cant_download)))
             }
-        })
+        }
     }
-
 }

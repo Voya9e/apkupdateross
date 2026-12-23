@@ -1,0 +1,442 @@
+package com.apkupdateross.util
+
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import com.apkupdateross.R
+import com.apkupdateross.data.snack.ActionSnack
+import com.apkupdateross.data.snack.TextSnack
+import com.apkupdateross.data.ui.AppInstallProgress
+import com.apkupdateross.data.ui.AppInstallStatus
+import com.apkupdateross.data.ui.AppUpdate
+import com.apkupdateross.data.ui.HistoryEventType
+import com.apkupdateross.data.ui.InstallFailureReason
+import com.apkupdateross.data.ui.InstallHistoryEntry
+import com.apkupdateross.data.ui.classifyInstallFailure
+import com.apkupdateross.prefs.Prefs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+sealed interface InstallTaskState {
+	val update: AppUpdate
+
+	data class Queued(override val update: AppUpdate, val downloadOnly: Boolean = false) : InstallTaskState
+
+	data class Running(
+		override val update: AppUpdate,
+		val progress: Long = 0L,
+		val total: Long = 0L,
+		val downloadOnly: Boolean = false
+	) : InstallTaskState
+
+	data class PendingUserAction(
+		override val update: AppUpdate,
+		val confirmationIntent: Intent
+	) : InstallTaskState
+}
+
+internal val InstallTaskState?.isSaving: Boolean
+	get() = when (this) {
+		is InstallTaskState.Queued -> downloadOnly
+		is InstallTaskState.Running -> downloadOnly
+		else -> false
+	}
+
+data class InstallQueueSnapshot(
+	val activeTasks: Map<Int, InstallTaskState> = emptyMap(),
+	val isBulkRunning: Boolean = false
+) {
+	val hasActiveWork: Boolean
+		get() = activeTasks.isNotEmpty() || isBulkRunning
+
+	val activeIds: Set<Int>
+		get() = activeTasks.keys
+
+	val currentRunning: InstallTaskState.Running?
+		get() = activeTasks.values.firstOrNull { it is InstallTaskState.Running } as? InstallTaskState.Running
+
+	val queuedCount: Int
+		get() = activeTasks.values.count { it is InstallTaskState.Queued }
+}
+
+sealed interface InstallTerminalEvent {
+	val id: Int
+	val update: AppUpdate?
+
+	data class Succeeded(override val id: Int, override val update: AppUpdate?) : InstallTerminalEvent
+
+	data class Failed(
+		override val id: Int,
+		override val update: AppUpdate?,
+		val reason: InstallFailureReason,
+		val details: String
+	) : InstallTerminalEvent
+
+	data class Cancelled(override val id: Int, override val update: AppUpdate?) : InstallTerminalEvent
+}
+
+interface InstallResultNotifier {
+	fun isInForeground(): Boolean
+	fun showForegroundMessage(message: String, actionLabel: String? = null, action: (() -> Unit)? = null)
+	fun startForegroundService(): Boolean
+}
+
+class DefaultInstallResultNotifier(
+	private val context: Context,
+	private val foregroundMonitor: AppForegroundMonitor,
+	private val snackBar: SnackBar,
+	private val notification: UpdatesNotification,
+	private val serviceStarter: () -> Boolean
+) : InstallResultNotifier {
+
+	override fun isInForeground(): Boolean = foregroundMonitor.current()
+
+	override fun showForegroundMessage(message: String, actionLabel: String?, action: (() -> Unit)?) {
+		val snack = if (actionLabel != null && action != null) {
+			ActionSnack(message = message, actionLabel = actionLabel, action = action)
+		} else {
+			TextSnack(message)
+		}
+		snackBar.snackBar(message = snack)
+	}
+
+	override fun startForegroundService(): Boolean {
+		return serviceStarter()
+	}
+
+	private companion object {
+		const val TAG = "InstallResultNotifier"
+	}
+}
+
+/**
+ * Application-scoped installation coordinator that decouples downloads and installs from
+ * ViewModel lifecycles, keeps background work alive via a foreground service, and routes
+ * confirmation prompts and terminal feedback based on foreground/background state.
+ */
+class InstallQueueManager(
+	private val installExecutor: AppInstallExecutor,
+	private val installer: SessionInstaller,
+	private val downloader: Downloader,
+	private val installLog: InstallLog,
+	private val prefs: Prefs,
+	private val stringer: Stringer,
+	private val notifier: InstallResultNotifier,
+	dispatcher: CoroutineDispatcher = Dispatchers.IO
+) {
+
+	private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+	private val activeJobs = ConcurrentHashMap<Int, Job>()
+	private val signatureConflictActions = ConcurrentHashMap<Int, () -> Unit>()
+	@Volatile private var bulkJob: Job? = null
+
+	private val _snapshot = MutableStateFlow(InstallQueueSnapshot())
+	val snapshot: StateFlow<InstallQueueSnapshot> = _snapshot.asStateFlow()
+
+	private val _terminalEvents = MutableSharedFlow<InstallTerminalEvent>(extraBufferCapacity = 32)
+	val terminalEvents: SharedFlow<InstallTerminalEvent> = _terminalEvents.asSharedFlow()
+
+	private val transfers = TransferGate()
+	private val awaiting = ConcurrentHashMap<Int, CompletableDeferred<AppInstallStatus>>()
+	private val _serviceUnavailable = MutableStateFlow(false)
+	val serviceUnavailable = _serviceUnavailable.asStateFlow()
+
+	init {
+		installLog.progress().onEach(::onProgress).launchIn(scope)
+		ensureStarted()
+	}
+
+	fun ensureStarted() {
+		// Registration must be synchronous, including receiver-only cold starts.
+		installLog.onTerminal = ::onSessionStatus
+	}
+
+	fun serviceFailed() { _serviceUnavailable.value = true }
+	fun serviceReady() { _serviceUnavailable.value = false }
+
+	suspend fun <T : Any> tryWorkerTransfer(block: suspend () -> T): T? =
+		transfers.tryRun { if (snapshot.value.hasActiveWork) null else block() }
+
+	private fun ready(method: InstallMethod): Boolean = when (method) {
+		InstallMethod.SESSION -> installer.checkPermission()
+		InstallMethod.ROOT -> true
+		InstallMethod.SHIZUKU -> installer.isShizukuAvailable().also {
+			if (!it) notifier.showForegroundMessage(stringer.get(R.string.shizuku_not_running))
+		}
+	}
+
+	private fun busy(id: Int) = activeJobs.containsKey(id) || id in snapshot.value.activeIds
+
+	@Synchronized fun enqueue(
+		update: AppUpdate,
+		method: InstallMethod = InstallMethod.fromMode(prefs.installMode.get()),
+		onSignatureConflict: (() -> Unit)? = null
+	): Job? {
+		if (busy(update.id)) return activeJobs[update.id] ?: bulkJob
+		if (!ready(method)) return null
+		return launchSingleTask(update, method, onSignatureConflict)
+	}
+
+	@Synchronized fun enqueueAll(
+		targets: List<AppUpdate>,
+		method: InstallMethod = InstallMethod.fromMode(prefs.installMode.get()),
+		onSignatureConflict: ((AppUpdate) -> (() -> Unit)?)? = null
+	): Job? {
+		bulkJob?.let { if (!it.isCompleted) return it }
+		val work = targets.distinctBy { it.id }.filterNot { busy(it.id) }
+		if (work.isEmpty() || !ready(method)) return null
+		_snapshot.update { state ->
+			state.copy(activeTasks = state.activeTasks + work.associate { it.id to InstallTaskState.Queued(it) },
+				isBulkRunning = true)
+		}
+		// Start while the user gesture still permits foreground service startup.
+		if (!notifier.startForegroundService()) serviceFailed()
+		val job = scope.launch(start = CoroutineStart.LAZY) {
+			for (update in work) {
+				currentCoroutineContext().ensureActive()
+				val task = synchronized(this@InstallQueueManager) {
+					if (snapshot.value.activeTasks[update.id] is InstallTaskState.Queued)
+						launchSingleTask(update, method, onSignatureConflict?.invoke(update)) else null
+				}
+				task?.join()
+			}
+		}
+		bulkJob = job
+		job.invokeOnCompletion {
+			synchronized(this) {
+				if (bulkJob === job) {
+					bulkJob = null
+					_snapshot.update { it.copy(isBulkRunning = false) }
+				}
+			}
+		}
+		job.start()
+		return job
+	}
+
+	@Synchronized fun cancel(id: Int) {
+		val task = snapshot.value.activeTasks[id]
+		val job = activeJobs[id]
+		if (job != null) {
+			if (task is InstallTaskState.Running || task is InstallTaskState.PendingUserAction) {
+				downloader.cancel(id)
+			}
+			job.cancel()
+		} else if (task != null) {
+			discard(id)
+		}
+	}
+
+	private fun discard(id: Int) {
+		val removed = removeTask(id)
+		signatureConflictActions.remove(id)
+		if (removed != null) _terminalEvents.tryEmit(InstallTerminalEvent.Cancelled(id, removed.update))
+	}
+
+	@Synchronized fun cancelAll() {
+		bulkJob?.cancel()
+		snapshot.value.activeIds.toList().forEach(::cancel)
+	}
+
+	@Synchronized fun save(update: AppUpdate, block: suspend () -> Unit): Job? {
+		if (busy(update.id)) return activeJobs[update.id]
+		return launchSingleTask(update, InstallMethod.SESSION, null, block)
+	}
+
+	fun localizedFailureReason(reason: InstallFailureReason, rawMessage: String = ""): String = when (reason) {
+		InstallFailureReason.SIGNATURE_CONFLICT -> stringer.get(R.string.install_error_signature_conflict)
+		InstallFailureReason.STORAGE_FULL -> stringer.get(R.string.install_error_storage_full)
+		InstallFailureReason.INCOMPATIBLE -> stringer.get(R.string.install_error_incompatible)
+		InstallFailureReason.DOWNGRADE -> stringer.get(R.string.install_error_downgrade)
+		InstallFailureReason.PARSE_ERROR -> stringer.get(R.string.install_error_parse)
+		InstallFailureReason.CANCELLED -> ""
+		InstallFailureReason.NONE,
+		InstallFailureReason.UNKNOWN -> rawMessage.trim()
+	}
+
+	private fun launchSingleTask(
+		update: AppUpdate,
+		method: InstallMethod,
+		hide: (() -> Unit)?,
+		save: (suspend () -> Unit)? = null
+	): Job {
+		val id = update.id
+		if (hide != null) signatureConflictActions[id] = hide
+		_snapshot.update { it.copy(activeTasks = it.activeTasks + (id to InstallTaskState.Queued(update, save != null))) }
+		if (!snapshot.value.isBulkRunning && !notifier.startForegroundService()) serviceFailed()
+		val job = scope.launch(start = CoroutineStart.LAZY) {
+			transfers.run {
+				currentCoroutineContext().ensureActive()
+				_snapshot.update { it.copy(activeTasks = it.activeTasks +
+					(id to InstallTaskState.Running(update, downloadOnly = save != null))) }
+				try {
+					if (save != null) {
+						save()
+					} else {
+						val terminal = CompletableDeferred<AppInstallStatus>()
+						awaiting[id] = terminal
+						val result = installExecutor.execute(id, update.packageName, update.link, method, emitProgress = true)
+						currentCoroutineContext().ensureActive()
+						val status = when (result) {
+							InstallExecutionResult.Dispatched -> terminal.await()
+							InstallExecutionResult.Succeeded -> AppInstallStatus(true, id)
+							is InstallExecutionResult.Failed -> AppInstallStatus(false, id, true, result.reason, result.details)
+							is InstallExecutionResult.Unavailable -> AppInstallStatus(false, id, message = result.message)
+						}
+						if (status.reason == InstallFailureReason.CANCELLED) {
+							installer.finish(id)
+						} else {
+							completeTask(id, update, status.success, status.reason, status.message, status.snack)
+						}
+					}
+				} catch (cancelled: CancellationException) {
+					installer.finish(id)
+					throw cancelled
+				} catch (error: Exception) {
+					Log.e(TAG, "Transfer failed for ${update.packageName}", error)
+					if (save == null) completeTask(id, update, false, classifyInstallFailure(-1, error.message), error.message.orEmpty())
+				} finally {
+					awaiting.remove(id)
+					synchronized(this@InstallQueueManager) { downloader.clear(id) }
+					installLog.emitProgress(AppInstallProgress(id, 0L))
+				}
+			}
+		}
+		activeJobs[id] = job
+		job.invokeOnCompletion {
+			synchronized(this) {
+				if (activeJobs.remove(id, job) && id in snapshot.value.activeIds) discard(id)
+			}
+		}
+		job.start()
+		return job
+	}
+
+	private fun onProgress(progress: AppInstallProgress) {
+		val current = _snapshot.value.activeTasks[progress.id] ?: return
+		if (current is InstallTaskState.Running) {
+			val nextProgress = progress.progress ?: current.progress
+			val nextTotal = progress.total ?: current.total
+			if (nextProgress == current.progress && nextTotal == current.total) return
+			_snapshot.update { state ->
+				val latest = state.activeTasks[progress.id] as? InstallTaskState.Running ?: return@update state
+				state.copy(
+					activeTasks = state.activeTasks + (progress.id to latest.copy(progress = nextProgress, total = nextTotal))
+				)
+			}
+		}
+	}
+
+	private fun onSessionStatus(status: AppInstallStatus) {
+		awaiting[status.id]?.let {
+			it.complete(status)
+			return
+		}
+		if (status.success) {
+			// External installs (including Uptodown) can invalidate a visible update.
+			_terminalEvents.tryEmit(InstallTerminalEvent.Succeeded(status.id, null))
+		}
+	}
+
+	private fun completeTask(
+		id: Int,
+		fallbackUpdate: AppUpdate?,
+		success: Boolean,
+		reason: InstallFailureReason = InstallFailureReason.NONE,
+		rawMessage: String = "",
+		emitUserFeedback: Boolean = true
+	) {
+		val removed = removeTask(id)
+		val update = removed?.update ?: fallbackUpdate
+		val hideAction = signatureConflictActions.remove(id)
+
+		if (success) {
+			if (update != null && emitUserFeedback) {
+				recordHistory(update, success = true, details = "")
+				notifier.showForegroundMessage(stringer.get(R.string.install_success, update.name))
+			}
+			_terminalEvents.tryEmit(InstallTerminalEvent.Succeeded(id, update))
+		} else {
+			installLog.emitProgress(AppInstallProgress(id, 0L))
+			val detail = localizedFailureReason(reason, rawMessage)
+			if (update != null && emitUserFeedback) {
+				notifyFailure(update, reason, detail, recordHistory = true, signatureHideAction = hideAction)
+			}
+			_terminalEvents.tryEmit(InstallTerminalEvent.Failed(id, update, reason, detail))
+		}
+	}
+
+	private fun notifyFailure(
+		update: AppUpdate,
+		reason: InstallFailureReason,
+		detail: String,
+		recordHistory: Boolean,
+		signatureHideAction: (() -> Unit)? = null
+	) {
+		if (recordHistory) {
+			recordHistory(update, success = false, details = detail)
+		}
+		run {
+			val base = stringer.get(R.string.install_failure, update.name)
+			val message = if (detail.isNotBlank()) "$base — $detail" else base
+			if (reason == InstallFailureReason.SIGNATURE_CONFLICT && signatureHideAction != null) {
+				notifier.showForegroundMessage(
+					message = message,
+					actionLabel = stringer.get(R.string.card_action_hide),
+					action = signatureHideAction
+				)
+			} else {
+				notifier.showForegroundMessage(message)
+			}
+		}
+	}
+
+	private fun recordHistory(update: AppUpdate, success: Boolean, details: String) {
+		runCatching {
+			prefs.appendInstallHistory(
+				InstallHistoryEntry(
+					packageName = update.packageName,
+					appName = update.name,
+					version = update.version,
+					sourceName = update.source.name,
+					eventType = HistoryEventType.FOREGROUND_INSTALL,
+					success = success,
+					details = details
+				)
+			)
+		}
+	}
+
+	private fun removeTask(id: Int): InstallTaskState? {
+		var removed: InstallTaskState? = null
+		_snapshot.update { state ->
+			removed = state.activeTasks[id]
+			if (removed == null) state
+			else state.copy(activeTasks = state.activeTasks - id)
+		}
+		return removed
+	}
+
+	private companion object {
+		const val TAG = "InstallQueueManager"
+	}
+}

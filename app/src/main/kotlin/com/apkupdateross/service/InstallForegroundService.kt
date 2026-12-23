@@ -1,0 +1,165 @@
+package com.apkupdateross.service
+
+import android.app.Notification
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.apkupdateross.R
+import com.apkupdateross.util.InstallQueueManager
+import com.apkupdateross.util.InstallQueueSnapshot
+import com.apkupdateross.util.UpdatesNotification
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
+
+/**
+ * Thin foreground service that keeps background APK downloads and installations alive
+ * and renders ongoing queue progress in the system notification shade.
+ */
+class InstallForegroundService : Service(), KoinComponent {
+
+	private val queueManager: InstallQueueManager by inject()
+	private val notification: UpdatesNotification by inject()
+	private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+	private var startedInForeground = false
+	private var lastNotificationUpdateMs = 0L
+	private var lastRenderedKey: String? = null
+
+	override fun onBind(intent: Intent?): IBinder? = null
+
+	override fun onCreate() {
+		super.onCreate()
+		queueManager.snapshot
+			.onEach(::onSnapshotChanged)
+			.launchIn(serviceScope)
+	}
+
+	override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+		val snapshot = queueManager.snapshot.value
+		val initialNotification = buildNotification(snapshot)
+		promoteToForeground(initialNotification)
+
+		if (!snapshot.hasActiveWork) {
+			stopSelfSafely()
+		}
+		return START_NOT_STICKY
+	}
+
+	override fun onTimeout(startId: Int, fgsType: Int) {
+		queueManager.serviceFailed()
+		stopSelfSafely()
+	}
+
+	override fun onDestroy() {
+		serviceScope.cancel()
+		super.onDestroy()
+	}
+
+	private fun onSnapshotChanged(snapshot: InstallQueueSnapshot) {
+		if (!snapshot.hasActiveWork) {
+			stopSelfSafely()
+			return
+		}
+		val now = SystemClock.elapsedRealtime()
+		val running = snapshot.currentRunning
+		val percent = if (running != null && running.total > 0L) {
+			((running.progress * 100L) / running.total).toInt().coerceIn(0, 100)
+		} else {
+			-1
+		}
+		val renderKey = "${running?.update?.id}:${percent}:${snapshot.queuedCount}:${snapshot.activeTasks.size}"
+		if (renderKey == lastRenderedKey) return
+		if (startedInForeground && now - lastNotificationUpdateMs < NOTIFICATION_THROTTLE_MS && percent in 1..99) {
+			return
+		}
+
+		lastRenderedKey = renderKey
+		lastNotificationUpdateMs = now
+		val built = buildNotification(snapshot)
+		if (!startedInForeground) {
+			promoteToForeground(built)
+		} else {
+			notification.updateInstallProgressNotification(built)
+		}
+	}
+
+	private fun buildNotification(snapshot: InstallQueueSnapshot): Notification {
+		val running = snapshot.currentRunning
+		val appName = running?.update?.name
+			?: snapshot.activeTasks.values.firstOrNull()?.update?.name
+			?: getString(R.string.app_name)
+		val hasDeterminateProgress = running != null && running.total > 0L
+		val percent = if (hasDeterminateProgress) {
+			((running.progress * 100L) / running.total).toInt().coerceIn(0, 100)
+		} else {
+			0
+		}
+		return notification.buildInstallProgressNotification(
+			appName = appName,
+			progress = percent,
+			max = 100,
+			indeterminate = !hasDeterminateProgress,
+			queuedCount = snapshot.queuedCount
+		)
+	}
+
+	private fun promoteToForeground(foregroundNotification: Notification) {
+		runCatching {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+				startForeground(
+					UpdatesNotification.INSTALL_FOREGROUND_NOTIFICATION_ID,
+					foregroundNotification,
+					ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+				)
+			} else {
+				startForeground(
+					UpdatesNotification.INSTALL_FOREGROUND_NOTIFICATION_ID,
+					foregroundNotification
+				)
+			}
+			startedInForeground = true
+			queueManager.serviceReady()
+		}.onFailure { error ->
+			queueManager.serviceFailed()
+			stopSelf()
+			Log.e(TAG, "Unable to promote InstallForegroundService to foreground", error)
+		}
+	}
+
+	private fun stopSelfSafely() {
+		runCatching {
+			if (startedInForeground) {
+				stopForeground(STOP_FOREGROUND_REMOVE)
+				startedInForeground = false
+			}
+		}
+		stopSelf()
+	}
+
+	companion object {
+		private const val TAG = "InstallForegroundService"
+		private const val NOTIFICATION_THROTTLE_MS = 250L
+
+		fun start(context: Context): Boolean {
+			val intent = Intent(context, InstallForegroundService::class.java)
+			return runCatching {
+				ContextCompat.startForegroundService(context, intent)
+				true
+			}.onFailure { error ->
+				Log.w(TAG, "Failed to start InstallForegroundService", error)
+			}.getOrDefault(false)
+		}
+	}
+}

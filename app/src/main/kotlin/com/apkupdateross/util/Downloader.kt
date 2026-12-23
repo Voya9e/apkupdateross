@@ -15,11 +15,6 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentSkipListSet
 import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 
 class Downloader(
@@ -42,7 +37,6 @@ class Downloader(
 
     private val calls = ConcurrentHashMap<Int, CopyOnWriteArrayList<Call>>()
     private val cancelledIds = ConcurrentSkipListSet<Int>()
-    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private fun registerCall(id: Int, call: Call): Call {
         calls.compute(id) { _, list ->
@@ -386,13 +380,8 @@ class Downloader(
         calls.remove(id)?.forEach { call ->
             runCatching { call.cancel() }
         }
-        cleanup(id)
-        // Auto-remove from cancelledIds after 5 seconds to prevent memory leak
-        // and allow future re-downloads of the same ID.
-        cleanupScope.launch {
-            delay(5000)
-            cancelledIds.remove(id)
-        }
+        // The queue holds the transfer gate until its finally block calls clear(id).
+        // Never delete files still in use or schedule a reset that could affect a retry.
     }
 
     fun clear(id: Int) {

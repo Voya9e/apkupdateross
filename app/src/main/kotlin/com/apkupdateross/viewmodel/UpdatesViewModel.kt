@@ -30,6 +30,11 @@ import com.apkupdateross.util.Badger
 import com.apkupdateross.util.DownloadStorage
 import com.apkupdateross.util.Downloader
 import com.apkupdateross.util.InstallLog
+import com.apkupdateross.util.InstallMethod
+import com.apkupdateross.util.InstallQueueManager
+import com.apkupdateross.util.InstallTaskState
+import com.apkupdateross.util.isSaving
+import com.apkupdateross.util.InstallTerminalEvent
 import com.apkupdateross.util.SessionInstaller
 import com.apkupdateross.util.SnackBar
 import com.apkupdateross.util.Stringer
@@ -71,7 +76,8 @@ class UpdatesViewModel(
 	snackBar: SnackBar,
 	stringer: Stringer,
 	installLog: InstallLog,
-	private val fourPdaRepository: FourPdaRepository? = null
+	private val fourPdaRepository: FourPdaRepository? = null,
+	private val installQueueManager: InstallQueueManager
 ) : InstallViewModel(downloader, installer, installExecutor, prefs, snackBar, stringer, installLog, downloadStorage) {
 
 	private val mutex = Mutex()
@@ -86,10 +92,8 @@ class UpdatesViewModel(
 	)
 	private val _isInitialLoading = MutableStateFlow(initialCachedUpdates.isEmpty() && prefs.autoCheckOnStart.get())
 	private val _isRefreshing = MutableStateFlow(false)
-	private val _isInstallingAll = MutableStateFlow(false)
 	private val _selfUpdate = MutableStateFlow<AppUpdate?>(null)
 	private var snoozedSelfUpdateVersionCode: Long? = null
-	private var installAllJob: Job? = null
 	private var hasAutoCheckedOnStart = false
 	val useCompactView = prefs.useCompactViewFlow
 	val expandCardsByDefault = prefs.expandCardsByDefaultFlow
@@ -198,42 +202,43 @@ class UpdatesViewModel(
 		}.launchIn(viewModelScope)
 
 
-		// Static subscription for status (efficient)
-		installLog.status().onEach { status ->
-			val updates = _updates.value
-			val app = updates.find { it.id == status.id }
-			if (status.snack && status.reason != InstallFailureReason.CANCELLED) {
-				val details = if (status.success) "" else localizedFailureReason(status.reason, status.message)
-				recordForegroundInstallResult(status.id, status.success, app, details)
-			} else {
-				clearInFlightUpdate(status.id)
-			}
-			if (status.snack && app != null && status.reason != InstallFailureReason.CANCELLED) {
-				if (status.success) {
-					snackBar.snackBar(viewModelScope, TextSnack(stringer.get(R.string.install_success, app.name)))
-				} else {
-					showFailureSnack(app, app.name, status.reason, status.message)
+		// Sync card progress & active states from the application-scoped install queue
+		installQueueManager.snapshot.onEach { queue ->
+			_updates.update { current ->
+				var changed = false
+				val next = current.map { entry ->
+					val task = queue.activeTasks[entry.id]
+					val isInstalling = task != null && !task.isSaving
+					val progress = (task as? InstallTaskState.Running)?.progress ?: 0L
+					val total = (task as? InstallTaskState.Running)?.total?.takeIf { it > 0L } ?: entry.total
+					if (entry.isInstalling != isInstalling || entry.isDownloading != task.isSaving || entry.progress != progress || entry.total != total) {
+						changed = true
+						entry.copy(isInstalling = isInstalling, isDownloading = task.isSaving, progress = progress, total = total)
+					} else {
+						entry
+					}
 				}
+				if (changed) next else current
 			}
-			if (status.success) {
-				finishInstall(status.id).join()
-			} else {
-				installLog.emitProgress(AppInstallProgress(status.id, 0L))
-				cancelInstall(status.id).join()
-			}
-			downloader.cleanup(status.id)
 		}.launchIn(viewModelScope)
 
-		subscribeToInstallProgress { progress ->
-			_updates.update { current ->
-				if (current.none { it.id == progress.id }) current
-				else current.toMutableList().setProgress(progress)
+		installQueueManager.terminalEvents.onEach { event ->
+			when (event) {
+				is InstallTerminalEvent.Succeeded -> finishInstall(event.id)
+				is InstallTerminalEvent.Failed,
+				is InstallTerminalEvent.Cancelled -> {
+					_updates.update { current ->
+						current.toMutableList().setIsInstalling(event.id, false)
+					}
+				}
 			}
-		}
+		}.launchIn(viewModelScope)
 	}
 
 	val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
-	val isInstallingAll: StateFlow<Boolean> = _isInstallingAll.asStateFlow()
+	val isInstallingAll: StateFlow<Boolean> = installQueueManager.snapshot
+		.map { it.isBulkRunning }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 	val selfUpdate: StateFlow<AppUpdate?> = _selfUpdate.asStateFlow()
 	val filterQuery: StateFlow<String> = _filterQuery.asStateFlow()
 
@@ -448,55 +453,28 @@ class UpdatesViewModel(
 		bulkInstallTargets(groups, prefs.installMode.get()).size
 
 	fun installAll(groups: List<GroupedAppUpdate>): Job? {
-		if (installAllJob?.isActive == true) return installAllJob
-
 		val installMode = prefs.installMode.get()
 		val targets = bulkInstallTargets(groups, installMode)
-		if (targets.isEmpty()) return null
-
-		if (installMode == 0 && !installer.checkPermission()) return null
-		if (installMode == 2 && !installer.isShizukuAvailable()) {
-			snackBar.snackBar(viewModelScope, TextSnack(stringer.get(R.string.shizuku_not_running)))
-			return null
-		}
-
-		installAllJob = viewModelScope.launch(Dispatchers.IO) {
-			_isInstallingAll.value = true
-			try {
-				for (target in targets) {
-					if (!isActive) break
-
-					val update = _updates.value.firstOrNull { it.id == target.id }
-					if (update == null || !update.canBulkInstall(installMode)) continue
-
-					startBulkInstall(update, installMode)?.join()
-				}
-			} finally {
-				_isInstallingAll.value = false
-			}
-		}
-		return installAllJob
+		return installQueueManager.enqueueAll(
+			targets = targets,
+			method = InstallMethod.fromMode(installMode),
+			onSignatureConflict = ::onSignatureConflictAction
+		)
 	}
 
 	fun cancelInstallAll() {
-		installAllJob?.cancel()
-		installAllJob = null
-		val idsToCancel = _updates.value
-			.filter { it.isInstalling || it.isDownloading }
-			.map { it.id }
-		idsToCancel.forEach { cancelInstall(it) }
-		_isInstallingAll.value = false
+		installQueueManager.cancelAll()
 	}
 
 	override fun cancelInstall(id: Int) = viewModelScope.launchWithMutex(mutex, Dispatchers.IO) {
-		activeJobs.remove(id)?.cancel()
+
+		installQueueManager.cancel(id)
 		_updates.update { current ->
 			current.toMutableList()
 				.setIsInstalling(id, false)
 				.setIsDownloading(id, false)
 		}
-		cancelDownload(id)
-		installer.finish(id)
+
 	}
 
 	override fun finishInstall(id: Int) = viewModelScope.launchWithMutex(mutex, Dispatchers.IO) {
@@ -507,8 +485,8 @@ class UpdatesViewModel(
 			finishedUpdate?.let { mutable.removePackageName(it.packageName) } ?: mutable.removeId(id)
 		}
 		persistUpdatesCache(_updates.value)
-		clearDownload(id)
-		installer.finish(id)
+
+
 		finishedUpdate?.let {
 			if (it.packageName == BuildConfig.APPLICATION_ID) {
 				markSelfUpdateInstalled(it.versionCode)
@@ -517,24 +495,16 @@ class UpdatesViewModel(
 	}
 
 	override fun downloadAndRootInstall(update: AppUpdate): Job =
-		trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-			_updates.update { it.toMutableList().setIsInstalling(update.id, true) }
-			downloadAndRootInstall(update.id, update.packageName, update.link)
-		})
+		installQueueManager.enqueue(update, InstallMethod.ROOT, onSignatureConflictAction(update))
+			?: viewModelScope.launch {}
 
 	override fun downloadAndInstall(update: AppUpdate): Job =
-		trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-			if(installer.checkPermission()) {
-				_updates.update { it.toMutableList().setIsInstalling(update.id, true) }
-				downloadAndInstall(update.id, update.packageName, update.link)
-			}
-		})
+		installQueueManager.enqueue(update, InstallMethod.SESSION, onSignatureConflictAction(update))
+			?: viewModelScope.launch {}
 
 	override fun downloadAndShizukuInstall(update: AppUpdate): Job =
-		trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-			_updates.update { it.toMutableList().setIsInstalling(update.id, true) }
-			downloadAndShizukuInstall(update.id, update.packageName, update.link)
-		})
+		installQueueManager.enqueue(update, InstallMethod.SHIZUKU, onSignatureConflictAction(update))
+			?: viewModelScope.launch {}
 
 	private fun bulkInstallTargets(groups: List<GroupedAppUpdate>, installMode: Int): List<AppUpdate> =
 		groups
@@ -551,15 +521,6 @@ class UpdatesViewModel(
 		link is Link.Empty -> false
 		link is Link.BrowserDownload -> false
 		else -> true
-	}
-
-	private fun startBulkInstall(update: AppUpdate, installMode: Int): Job? {
-		markInFlightUpdate(update)
-		return when (installMode) {
-			2 -> downloadAndShizukuInstall(update)
-			1 -> downloadAndRootInstall(update)
-			else -> downloadAndInstall(update)
-		}
 	}
 
 	fun togglePinSource(app: AppUpdate) {
@@ -641,28 +602,20 @@ class UpdatesViewModel(
 		fourPdaRepository?.loadPostNotes(postId)
 
 	fun downloadToStorage(update: AppUpdate) {
-		trackJob(update.id, viewModelScope.launch(Dispatchers.IO) {
-			_updates.update { it.toMutableList().setIsDownloading(update.id, true) }
+		installQueueManager.save(update) {
 			try {
-				runCatching {
-					when (val link = update.link) {
-						is Link.Url -> saveStream(update, link.refresh?.invoke() ?: link)
-						is Link.Xapk -> saveStream(update, link.link, forceSplitPackage = true)
-						is Link.Play -> savePlayFiles(update, link)
-						else -> snackBar.snackBar(viewModelScope, TextSnack(stringer.get(R.string.download_not_supported_for_source)))
-					}
-				}.onFailure {
-					if (it is CancellationException) throw it
-					Log.e("UpdatesViewModel", "Error in downloadToStorage", it)
-					val message = it.localizedMessage?.takeIf { text -> text.isNotBlank() }
-						?: stringer.get(R.string.download_failure_cant_download)
-					snackBar.snackBar(viewModelScope, TextSnack(message))
+				when (val link = update.link) {
+					is Link.Url -> saveStream(update, link.refresh?.invoke() ?: link)
+					is Link.Xapk -> saveStream(update, link.link, forceSplitPackage = true)
+					is Link.Play -> savePlayFiles(update, link)
+					else -> snackBar.snackBar(message = TextSnack(stringer.get(R.string.download_not_supported_for_source)))
 				}
-			} finally {
-				_updates.update { it.toMutableList().setIsDownloading(update.id, false) }
-				clearDownload(update.id)
+			} catch (cancelled: CancellationException) {
+				throw cancelled
+			} catch (error: Exception) {
+				Log.e("UpdatesViewModel", "Download failed", error)
+				snackBar.snackBar(message = TextSnack(stringer.get(R.string.download_failure_cant_download)))
 			}
-		})
+		}
 	}
-
 }

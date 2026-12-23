@@ -17,6 +17,9 @@ class InstallLog {
     private val currentInstallId = AtomicInteger(NO_INSTALL_ID)
     private val latestProgress = ConcurrentHashMap<Int, AppInstallProgress>()
 
+    // Deliver critical session results synchronously even if SharedFlow has no collectors yet.
+    @Volatile internal var onTerminal: ((AppInstallStatus) -> Unit)? = null
+
     fun status() = status.asSharedFlow()
     fun progress() = progress.asSharedFlow()
 
@@ -27,7 +30,7 @@ class InstallLog {
     fun cancelCurrentInstall(): Boolean {
         val id = currentInstallId.getAndSet(NO_INSTALL_ID)
         latestProgress.remove(id)
-        return id != NO_INSTALL_ID && status.tryEmit(
+        return id != NO_INSTALL_ID && emitStatus(
             AppInstallStatus(
                 success = false,
                 id = id,
@@ -40,6 +43,7 @@ class InstallLog {
     fun emitStatus(newStatus: AppInstallStatus): Boolean {
         currentInstallId.compareAndSet(newStatus.id, NO_INSTALL_ID)
         latestProgress.remove(newStatus.id)
+        onTerminal?.invoke(newStatus)
         return status.tryEmit(newStatus)
     }
 

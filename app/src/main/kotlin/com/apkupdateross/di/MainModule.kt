@@ -33,6 +33,7 @@ import com.apkupdateross.service.FdroidService
 import com.apkupdateross.service.GitHubService
 import com.apkupdateross.service.CodebergService
 import com.apkupdateross.service.GitLabService
+import com.apkupdateross.service.InstallForegroundService
 import com.apkupdateross.service.RuStoreService
 import com.apkupdateross.util.AppUserAgent
 import com.apkupdateross.util.AppInstallExecutor
@@ -45,7 +46,11 @@ import com.apkupdateross.util.DownloadStorage
 import com.apkupdateross.util.Downloader
 import com.apkupdateross.util.FourPdaAuthCoordinator
 import com.apkupdateross.util.FourPdaSession
+import com.apkupdateross.util.AppForegroundMonitor
+import com.apkupdateross.util.DefaultInstallResultNotifier
 import com.apkupdateross.util.InstallLog
+import com.apkupdateross.util.InstallQueueManager
+import com.apkupdateross.util.InstallResultNotifier
 import com.apkupdateross.util.LocalPackageInstaller
 import com.apkupdateross.util.SessionInstaller
 import com.apkupdateross.util.SnackBar
@@ -305,16 +310,30 @@ val mainModule = module {
 
 	single { InstallLog() }
 
+	single { AppForegroundMonitor() }
+
+	single<InstallResultNotifier> {
+		DefaultInstallResultNotifier(
+			context = androidContext(),
+			foregroundMonitor = get(),
+			snackBar = get(),
+			notification = get(),
+			serviceStarter = { InstallForegroundService.start(androidContext()) }
+		)
+	}
+
+	single { InstallQueueManager(get(), get(), get(), get(), get(), get(), get()) }
+
 	single { PlayClientProvider(androidContext(), get()) }
 
 	viewModel { MainViewModel(get(), get(), get(), get(), get()) }
 
 	viewModel { AppsViewModel(get(), get(), get(), get(), get(), get(), get(), androidContext()) }
 
-	viewModel { UpdatesViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+	viewModel { UpdatesViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
 	viewModel { SettingsViewModel(get(), get(), WorkManager.getInstance(get()), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
-	viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+	viewModel { SearchViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
 }
