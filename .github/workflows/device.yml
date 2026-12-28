@@ -35,6 +35,31 @@ jobs:
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "Resolved version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+      - name: Configure release signing
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            {
+              printf 'keystore.file=%s\n' "$KEYSTORE_PATH"
+              printf 'keystore.password=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'keystore.keyalias=%s\n' "$KEY_ALIAS"
+              printf 'keystore.keypassword=%s\n' "$KEY_PASSWORD"
+            } > local.properties
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+            echo "assemble_task=:app:assembleRelease" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+            echo "assemble_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -46,7 +71,7 @@ jobs:
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
           VERSION_CODE: ${{ steps.version.outputs.code }}
-        run: gradle --max-workers=2 --continue :app:assembleDebug :app:testDebugUnitTest
+        run: gradle --max-workers=2 --continue ${{ steps.signing.outputs.assemble_task }} :app:testDebugUnitTest
       - name: Summarize test results
         if: always()
         run: |
@@ -62,17 +87,18 @@ jobs:
               if suite.get("name").endswith(("LocaleHelperTest", "LocalizationParityTest", "UptodownCompatibilityTest")):
                   print(suite.get("name"), suite.get("tests"), "failures:", suite.get("failures"))
           PYTHON
-      - name: Verify debug APK
+      - name: Verify APK
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
+          VARIANT: ${{ steps.signing.outputs.variant }}
         run: |
-          apk=app/build/outputs/apk/debug/com.apkupdateross-debug.apk
+          apk="app/build/outputs/apk/${VARIANT}/com.apkupdateross-${VARIANT}.apk"
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify --print-certs "$apk"
           "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|launchable-activity)'
           "$tools/aapt" dump badging "$apk" | grep -E '^application-label:|^locales:'
           mkdir -p release
-          cp "$apk" "release/APKUpdaterOSS-${VERSION_NAME}-debug.apk"
+          cp "$apk" "release/APKUpdaterOSS-${VERSION_NAME}-${VARIANT}.apk"
           cd release
           sha256sum *.apk | tee SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -102,3 +128,6 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+      - name: Clean up signing files
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.keystore" local.properties
