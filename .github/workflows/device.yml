@@ -1,19 +1,40 @@
-name: Uptodown device test
+name: Build and Release
 on:
   push:
     branches:
-      - main
+      - '**'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    env:
-      BUILD_TAG: .uptodowntest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compute date version
+        id: version
+        run: |
+          DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
+          git fetch --tags --force
+          MAX_REV=0
+          for tag in $(git tag -l "${DATE}-r*"); do
+            rev="${tag#${DATE}-r}"
+            if [[ "$rev" =~ ^[0-9]+$ ]] && (( 10#$rev > MAX_REV )); then
+              MAX_REV=$((10#$rev))
+            fi
+          done
+          NEXT_REV=$((MAX_REV + 1))
+          VERSION_NAME="${DATE}-r${NEXT_REV}"
+          VERSION_CODE=$((DATE * 100 + (NEXT_REV <= 99 ? NEXT_REV : 99)))
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,6 +43,9 @@ jobs:
         with:
           gradle-version: '8.13'
       - name: Build and run unit tests
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
         run: gradle --max-workers=2 --continue :app:assembleDebug :app:testDebugUnitTest
       - name: Summarize test results
         if: always()
@@ -39,25 +63,37 @@ jobs:
                   print(suite.get("name"), suite.get("tests"), "failures:", suite.get("failures"))
           PYTHON
       - name: Verify debug APK
-        if: always()
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
-          apk=app/build/outputs/apk/debug/com.apkupdateross.uptodowntest-debug.apk
+          apk=app/build/outputs/apk/debug/com.apkupdateross-debug.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify --print-certs "$apk"
           "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion|targetSdkVersion|launchable-activity)'
           "$tools/aapt" dump badging "$apk" | grep -E '^application-label:|^locales:'
-          mkdir -p verified
-          cp "$apk" verified/APKUpdaterOSS-1.5.0-r2-uptodown-debug.apk
-          cd verified
+          mkdir -p release
+          cp "$apk" "release/APKUpdaterOSS-${VERSION_NAME}-debug.apk"
+          cd release
           sha256sum *.apk | tee SHA256SUMS
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: APKUpdaterOSS-device
-          path: verified/
+          name: APKUpdaterOSS-${{ steps.version.outputs.name }}
+          path: release/
           if-no-files-found: error
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          gh release create "${VERSION_NAME}" release/* \
+            --title "APKUpdater OSS ${VERSION_NAME}" \
+            --target "${GITHUB_SHA}" \
+            --generate-notes
       - name: Android lint
         if: always()
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
         run: gradle --max-workers=2 :app:lintDebug
       - uses: actions/upload-artifact@v4
         if: always()

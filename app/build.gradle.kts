@@ -26,25 +26,27 @@ android {
     namespace = "com.apkupdateross"
     compileSdk = 35
 
-    val buildNumber = System.getenv("BUILD_NUMBER").orEmpty()
+    val envVersionName = System.getenv("VERSION_NAME").orEmpty().trim()
+    val envVersionCode = System.getenv("VERSION_CODE").orEmpty().trim().toIntOrNull()
+    val buildNumber = System.getenv("BUILD_NUMBER").orEmpty().trim()
     defaultConfig {
         applicationId = "com.apkupdateross" + System.getenv("BUILD_TAG").orEmpty()
         minSdk = 24
         targetSdk = 35
-        
-        val major = 1
-        val minor = 5
-        val patch = 0
-        val revision = 2
-        val currentVersion = "$major.$minor.$patch-r$revision"
 
-        // Keep the existing CI numbering scheme for explicitly numbered builds.
-        versionCode = if (buildNumber.isEmpty()) {
-            major * 1_000_000 + minor * 10_000 + patch * 100 + revision
-        } else {
-            buildNumber.toInt() * 100
+        val defaultVersionName = "20261228-r1"
+        val defaultVersionCode = 2026122801
+
+        versionCode = when {
+            envVersionCode != null && envVersionCode > 0 -> envVersionCode
+            buildNumber.isNotEmpty() -> buildNumber.toInt() * 100
+            else -> defaultVersionCode
         }
-        versionName = if (buildNumber.isEmpty()) currentVersion else "0.0.$buildNumber"
+        versionName = when {
+            envVersionName.isNotEmpty() -> envVersionName
+            buildNumber.isNotEmpty() -> "0.0.$buildNumber"
+            else -> defaultVersionName
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
