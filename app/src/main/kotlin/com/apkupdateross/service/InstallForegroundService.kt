@@ -5,8 +5,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -36,6 +38,9 @@ class InstallForegroundService : Service(), KoinComponent {
 	private var startedInForeground = false
 	private var lastNotificationUpdateMs = 0L
 	private var lastRenderedKey: String? = null
+	private var wakeLock: PowerManager.WakeLock? = null
+	private var wifiLock: WifiManager.WifiLock? = null
+	private var lastActiveTaskId: Int? = null
 
 	override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,6 +68,7 @@ class InstallForegroundService : Service(), KoinComponent {
 	}
 
 	override fun onDestroy() {
+		releaseLocks()
 		serviceScope.cancel()
 		super.onDestroy()
 	}
@@ -74,6 +80,10 @@ class InstallForegroundService : Service(), KoinComponent {
 		}
 		val now = SystemClock.elapsedRealtime()
 		val running = snapshot.currentRunning
+		if (startedInForeground && running != null && running.update.id != lastActiveTaskId) {
+			lastActiveTaskId = running.update.id
+			acquireOrRefreshLocks()
+		}
 		val percent = if (running != null && running.total > 0L) {
 			((running.progress * 100L) / running.total).toInt().coerceIn(0, 100)
 		} else {
@@ -130,15 +140,53 @@ class InstallForegroundService : Service(), KoinComponent {
 				)
 			}
 			startedInForeground = true
+			acquireOrRefreshLocks()
 			queueManager.serviceReady()
 		}.onFailure { error ->
+			releaseLocks()
 			queueManager.serviceFailed()
 			stopSelf()
 			Log.e(TAG, "Unable to promote InstallForegroundService to foreground", error)
 		}
 	}
 
+	@Suppress("DEPRECATION")
+	private fun acquireOrRefreshLocks() {
+		runCatching {
+			val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+			val lock = wakeLock ?: pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+				setReferenceCounted(false)
+			}?.also { wakeLock = it }
+			lock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+		}.onFailure { error ->
+			Log.w(TAG, "Failed to acquire wake lock", error)
+		}
+		runCatching {
+			val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+			val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+				WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+			} else {
+				WifiManager.WIFI_MODE_FULL_HIGH_PERF
+			}
+			val lock = wifiLock ?: wm?.createWifiLock(mode, WIFI_LOCK_TAG)?.apply {
+				setReferenceCounted(false)
+			}?.also { wifiLock = it }
+			if (lock != null && !lock.isHeld) lock.acquire()
+		}.onFailure { error ->
+			Log.w(TAG, "Failed to acquire wifi lock", error)
+		}
+	}
+
+	private fun releaseLocks() {
+		lastActiveTaskId = null
+		runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+		wakeLock = null
+		runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+		wifiLock = null
+	}
+
 	private fun stopSelfSafely() {
+		releaseLocks()
 		runCatching {
 			if (startedInForeground) {
 				stopForeground(STOP_FOREGROUND_REMOVE)
@@ -150,7 +198,10 @@ class InstallForegroundService : Service(), KoinComponent {
 
 	companion object {
 		private const val TAG = "InstallForegroundService"
-		private const val NOTIFICATION_THROTTLE_MS = 250L
+		private const val WAKE_LOCK_TAG = "apkupdateross:InstallDownloadWakeLock"
+		private const val WIFI_LOCK_TAG = "apkupdateross:InstallDownloadWifiLock"
+		private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+		private const val NOTIFICATION_THROTTLE_MS = 500L
 
 		fun start(context: Context): Boolean {
 			val intent = Intent(context, InstallForegroundService::class.java)

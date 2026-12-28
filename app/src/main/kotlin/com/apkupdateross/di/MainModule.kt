@@ -60,6 +60,7 @@ import com.apkupdateross.util.Themer
 import com.apkupdateross.util.UpdatesNotification
 import com.apkupdateross.util.addUserAgentInterceptor
 import com.apkupdateross.util.applyDynamicProxy
+import com.apkupdateross.util.dynamicDownloadTimeoutInterceptor
 import com.apkupdateross.util.dynamicTimeoutInterceptor
 import com.apkupdateross.util.isApkMirrorUrl
 import com.apkupdateross.util.mergeCookieHeaders
@@ -206,18 +207,18 @@ val mainModule = module {
 
 	single {
 		val prefs = get<Prefs>()
-		val client = OkHttpClient.Builder()
+		fun buildDownloadClient(userAgent: String): OkHttpClient = OkHttpClient.Builder()
 			.followRedirects(true)
-			.cache(get())
-			.connectTimeout(10, TimeUnit.SECONDS)
-			.readTimeout(30, TimeUnit.SECONDS)
-			.writeTimeout(10, TimeUnit.SECONDS)
-			.addInterceptor(dynamicTimeoutInterceptor { prefs.globalTimeoutSec.get() })
+			.connectTimeout(15, TimeUnit.SECONDS)
+			.readTimeout(60, TimeUnit.SECONDS)
+			.writeTimeout(15, TimeUnit.SECONDS)
+			.addInterceptor(dynamicDownloadTimeoutInterceptor { prefs.globalTimeoutSec.get() })
 			.applyDynamicProxy(prefs)
-			.addUserAgentInterceptor(AppUserAgent.value)
+			.addUserAgentInterceptor(userAgent)
 			.build()
-		val auroraClient = OkHttpClient.Builder().followRedirects(true).cache(get()).connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).addInterceptor(dynamicTimeoutInterceptor { prefs.globalTimeoutSec.get() }).applyDynamicProxy(prefs).addUserAgentInterceptor("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36").build()
-		val apkPureClient = OkHttpClient.Builder().followRedirects(true).cache(get()).connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).addInterceptor(dynamicTimeoutInterceptor { prefs.globalTimeoutSec.get() }).applyDynamicProxy(prefs).addUserAgentInterceptor("APKPure/3.19.39 (Aegon)").build()
+		val client = buildDownloadClient(AppUserAgent.value)
+		val auroraClient = buildDownloadClient("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
+		val apkPureClient = buildDownloadClient("APKPure/3.19.39 (Aegon)")
 		val dir = File(androidContext().cacheDir, "downloads").apply { mkdirs() }
 		Downloader(client, apkPureClient, auroraClient, dir, get(), get(), get(), get())
 	}
