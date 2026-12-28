@@ -35,6 +35,10 @@ jobs:
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "Resolved version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - name: Configure release signing
         id: signing
         env:
@@ -46,10 +50,21 @@ jobs:
           if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
             KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            RESOLVED_ALIAS="$KEY_ALIAS"
+            if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              ACTUAL_ALIAS=$(keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F',' '/PrivateKeyEntry/ {print $1; exit}')
+              if [[ -n "$ACTUAL_ALIAS" ]]; then
+                if keytool -changealias -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$ACTUAL_ALIAS" -destalias "$KEY_ALIAS" -keypass "$KEY_PASSWORD" >/dev/null 2>&1; then
+                  RESOLVED_ALIAS="$KEY_ALIAS"
+                else
+                  RESOLVED_ALIAS="$ACTUAL_ALIAS"
+                fi
+              fi
+            fi
             {
               printf 'keystore.file=%s\n' "$KEYSTORE_PATH"
               printf 'keystore.password=%s\n' "$KEYSTORE_PASSWORD"
-              printf 'keystore.keyalias=%s\n' "$KEY_ALIAS"
+              printf 'keystore.keyalias=%s\n' "$RESOLVED_ALIAS"
               printf 'keystore.keypassword=%s\n' "$KEY_PASSWORD"
             } > local.properties
             echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -60,10 +75,6 @@ jobs:
             echo "variant=debug" >> "$GITHUB_OUTPUT"
             echo "assemble_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
