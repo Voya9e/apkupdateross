@@ -45,7 +45,8 @@ sealed interface InstallTaskState {
 		override val update: AppUpdate,
 		val progress: Long = 0L,
 		val total: Long = 0L,
-		val downloadOnly: Boolean = false
+		val downloadOnly: Boolean = false,
+		val awaitingResult: Boolean = false
 	) : InstallTaskState
 
 	data class PendingUserAction(
@@ -72,7 +73,9 @@ data class InstallQueueSnapshot(
 		get() = activeTasks.keys
 
 	val currentRunning: InstallTaskState.Running?
-		get() = activeTasks.values.firstOrNull { it is InstallTaskState.Running } as? InstallTaskState.Running
+		get() = activeTasks.values
+			.filterIsInstance<InstallTaskState.Running>()
+			.let { running -> running.firstOrNull { !it.awaitingResult } ?: running.firstOrNull() }
 
 	val queuedCount: Int
 		get() = activeTasks.values.count { it is InstallTaskState.Queued }
@@ -187,6 +190,7 @@ class InstallQueueManager(
 	val terminalEvents: SharedFlow<InstallTerminalEvent> = _terminalEvents.asSharedFlow()
 
 	private val transfers = TransferGate()
+	private val inTransfer = ConcurrentHashMap.newKeySet<Int>()
 	private val awaiting = ConcurrentHashMap<Int, CompletableDeferred<AppInstallStatus>>()
 	private val _interrupted = MutableStateFlow(journal.interrupted())
 	val interrupted = _interrupted.asStateFlow()
@@ -274,7 +278,7 @@ class InstallQueueManager(
 		val task = snapshot.value.activeTasks[id]
 		val job = activeJobs[id]
 		if (job != null) {
-			if (task is InstallTaskState.Running || task is InstallTaskState.PendingUserAction) {
+			if (id in inTransfer) {
 				downloader.cancel(id)
 			}
 			job.cancel()
@@ -365,41 +369,72 @@ class InstallQueueManager(
 		_snapshot.update { it.copy(activeTasks = it.activeTasks + (id to InstallTaskState.Queued(update, save != null))) }
 		if (!snapshot.value.isBulkRunning && !notifier.startForegroundService()) serviceFailed()
 		val job = scope.launch(start = CoroutineStart.LAZY) {
-			transfers.run {
-				currentCoroutineContext().ensureActive()
-				_snapshot.update { it.copy(activeTasks = it.activeTasks +
-					(id to InstallTaskState.Running(update, downloadOnly = save != null))) }
-				try {
-					if (save != null) {
-						save()
-					} else {
-						val terminal = CompletableDeferred<AppInstallStatus>()
-						awaiting[id] = terminal
-						val result = installExecutor.execute(id, update.packageName, update.link, method, emitProgress = true)
+			var enteredTransfer = false
+			try {
+				if (save != null) {
+					transfers.run {
 						currentCoroutineContext().ensureActive()
-						val status = when (result) {
-							InstallExecutionResult.Dispatched -> terminal.await()
-							InstallExecutionResult.Succeeded -> AppInstallStatus(true, id)
-							is InstallExecutionResult.Failed -> AppInstallStatus(false, id, true, result.reason, result.details)
-							is InstallExecutionResult.Unavailable -> AppInstallStatus(false, id, message = result.message)
-						}
-						if (status.reason == InstallFailureReason.CANCELLED) {
-							if (installer.sessionId(id) >= 0) installer.abort(id)
-						} else {
-							completeTask(id, update, status.success, status.reason, status.message, status.snack)
+						enteredTransfer = true
+						synchronized(this@InstallQueueManager) { inTransfer.add(id) }
+						_snapshot.update { it.copy(activeTasks = it.activeTasks +
+							(id to InstallTaskState.Running(update, downloadOnly = true))) }
+						try {
+							save()
+						} finally {
+							synchronized(this@InstallQueueManager) {
+								inTransfer.remove(id)
+								downloader.clear(id)
+							}
 						}
 					}
-				} catch (cancelled: CancellationException) {
-					if (installer.sessionId(id) >= 0) installer.abort(id)
-					throw cancelled
-				} catch (error: Exception) {
-					Log.e(TAG, "Transfer failed for ${update.packageName}", error)
-					if (save == null) completeTask(id, update, false, classifyInstallFailure(-1, error.message), error.message.orEmpty())
-				} finally {
-					awaiting.remove(id)
-					synchronized(this@InstallQueueManager) { downloader.clear(id) }
-					installLog.emitProgress(AppInstallProgress(id, 0L))
+				} else {
+					val terminal = CompletableDeferred<AppInstallStatus>()
+					val result = transfers.run {
+						currentCoroutineContext().ensureActive()
+						enteredTransfer = true
+						synchronized(this@InstallQueueManager) { inTransfer.add(id) }
+						_snapshot.update { it.copy(activeTasks = it.activeTasks +
+							(id to InstallTaskState.Running(update, downloadOnly = false))) }
+						try {
+							awaiting[id] = terminal
+							installExecutor.execute(id, update.packageName, update.link, method, emitProgress = true)
+						} finally {
+							synchronized(this@InstallQueueManager) {
+								inTransfer.remove(id)
+								downloader.clear(id)
+							}
+						}
+					}
+					currentCoroutineContext().ensureActive()
+					// Release TransferGate before awaiting user confirmation so other manual
+					// downloads can proceed while SESSION installs wait in the background.
+					if (result == InstallExecutionResult.Dispatched) {
+						_snapshot.update { state ->
+							val latest = state.activeTasks[id] as? InstallTaskState.Running ?: return@update state
+							state.copy(activeTasks = state.activeTasks + (id to latest.copy(awaitingResult = true)))
+						}
+					}
+					val status = when (result) {
+						InstallExecutionResult.Dispatched -> terminal.await()
+						InstallExecutionResult.Succeeded -> AppInstallStatus(true, id)
+						is InstallExecutionResult.Failed -> AppInstallStatus(false, id, true, result.reason, result.details)
+						is InstallExecutionResult.Unavailable -> AppInstallStatus(false, id, message = result.message)
+					}
+					if (status.reason == InstallFailureReason.CANCELLED) {
+						if (installer.sessionId(id) >= 0) installer.abort(id)
+					} else {
+						completeTask(id, update, status.success, status.reason, status.message, status.snack)
+					}
 				}
+			} catch (cancelled: CancellationException) {
+				if (save == null && enteredTransfer && installer.sessionId(id) >= 0) installer.abort(id)
+				throw cancelled
+			} catch (error: Exception) {
+				Log.e(TAG, "Transfer failed for ${update.packageName}", error)
+				if (save == null) completeTask(id, update, false, classifyInstallFailure(-1, error.message), error.message.orEmpty())
+			} finally {
+				awaiting.remove(id)
+				if (enteredTransfer) installLog.emitProgress(AppInstallProgress(id, 0L))
 			}
 		}
 		activeJobs[id] = job

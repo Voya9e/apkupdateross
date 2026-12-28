@@ -155,4 +155,46 @@ class InstallQueueManagerTest {
         worker.join()
         assertFalse(queue.snapshot.value.hasActiveWork)
     }
+
+    @Test fun manualDownloadRunsWhileSessionAwaitsConfirmation() = runBlocking {
+        dispatch(1)
+        val queue = queue()
+        val installJob = queue.enqueue(app(1), InstallMethod.SESSION)!!
+        queue.onPendingUserAction(1, mock(Intent::class.java))
+        assertTrue(queue.snapshot.value.activeTasks[1] is InstallTaskState.PendingUserAction)
+        var saved = false
+        queue.save(app(2)) { saved = true }!!.join()
+        assertTrue(saved)
+        assertNull(queue.tryWorkerTransfer { true })
+        log.emitStatus(AppInstallStatus(true, 1))
+        installJob.join()
+        assertFalse(queue.snapshot.value.hasActiveWork)
+    }
+
+    @Test fun cancellingDispatchedTaskBeforePendingActionDoesNotCancelDownloader() = runBlocking {
+        dispatch(1)
+        val queue = queue()
+        val installJob = queue.enqueue(app(1), InstallMethod.SESSION)!!
+        assertTrue(queue.snapshot.value.activeTasks[1] is InstallTaskState.Running)
+        queue.cancel(1)
+        installJob.join()
+        verify(downloader, never()).cancel(1)
+        verify(downloader).clear(1)
+        assertFalse(queue.snapshot.value.hasActiveWork)
+    }
+
+    @Test fun currentRunningPrefersActiveDownloadOverDispatchedInstall() = runBlocking {
+        dispatch(1)
+        val queue = queue()
+        val installJob = queue.enqueue(app(1), InstallMethod.SESSION)!!
+        val gate = CompletableDeferred<Unit>()
+        val saveJob = queue.save(app(2)) { gate.await() }!!
+        assertEquals(2, queue.snapshot.value.currentRunning?.update?.id)
+        gate.complete(Unit)
+        saveJob.join()
+        assertEquals(1, queue.snapshot.value.currentRunning?.update?.id)
+        log.emitStatus(AppInstallStatus(true, 1))
+        installJob.join()
+        assertFalse(queue.snapshot.value.hasActiveWork)
+    }
 }

@@ -7,6 +7,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -90,8 +91,9 @@ class Downloader(
                     throw IOException("Download cancelled")
                 }
                 if (attempt > 0) {
-                    Log.w("Downloader", "Retrying download (attempt ${attempt + 1}) for $url")
-                    Thread.sleep(RETRY_BACKOFF_BASE_MS * attempt)
+                    val backoffMs = (RETRY_BACKOFF_BASE_MS shl (attempt - 1)).coerceAtMost(RETRY_BACKOFF_MAX_MS)
+                    Log.w("Downloader", "Retrying download (attempt ${attempt + 1}) in ${backoffMs}ms for $url")
+                    sleepWithCancellationCheck(id, backoffMs)
                 }
                 val existingBytes = if (file.isFile) file.length() else 0L
                 val canResume = existingBytes > 0L && !isApkMirrorUrl(url)
@@ -106,7 +108,7 @@ class Downloader(
                     try {
                         activeResponse.response.use { response ->
                             if (!response.request.url.isHttps) {
-                                throw IOException("Download redirected to an insecure URL")
+                                throw NonRetryableDownloadException("Download redirected to an insecure URL")
                             }
                             if (response.code == 416 && existingBytes > 0L) {
                                 file.delete()
@@ -119,16 +121,18 @@ class Downloader(
                                 val remainingLength = body.contentLength()
                                 val expectedTotal = if (remainingLength > 0L) startOffset + remainingLength else -1L
 
-                                java.io.FileOutputStream(file, isPartial).use { output ->
+                                BufferedOutputStream(java.io.FileOutputStream(file, isPartial), DOWNLOAD_BUFFER_SIZE).use { output ->
                                     body.byteStream().use { input ->
                                         input.copyToWithProgress(
                                             output = output,
                                             total = expectedTotal.coerceAtLeast(0L),
                                             onProgress = if (onProgress != null) {
                                                 { copied, total -> onProgress(startOffset + copied, total) }
-                                            } else null
+                                            } else null,
+                                            bufferSize = DOWNLOAD_BUFFER_SIZE
                                         )
                                     }
+                                    output.flush()
                                 }
                                 if (file.length() == 0L) {
                                     throw RetryableDownloadException("Download returned an empty file")
@@ -313,14 +317,14 @@ class Downloader(
             page.selectFirst("a.downloadButton[href*=/download/?key=], a[href*=/download/?key=]")
                 ?.attr("abs:href")
                 ?.takeIf { it.isNotBlank() }
-                ?: throw IOException("APKMirror download button not found")
+                ?: throw NonRetryableDownloadException("APKMirror download button not found")
         }
 
         val thankYouPage = requestApkMirrorHtml(id, thankYouUrl, normalized)
         return thankYouPage.selectFirst("#download-link[href], a[href*=/download.php?id=]")
             ?.attr("abs:href")
             ?.takeIf { it.isNotBlank() }
-            ?: throw IOException("APKMirror final download link not found")
+            ?: throw NonRetryableDownloadException("APKMirror final download link not found")
     }
 
     private fun requestApkMirrorHtml(id: Int, url: String, referer: String): org.jsoup.nodes.Document {
@@ -384,6 +388,21 @@ class Downloader(
         // Never delete files still in use or schedule a reset that could affect a retry.
     }
 
+    private fun sleepWithCancellationCheck(id: Int, totalMs: Long) {
+        var remaining = totalMs
+        while (remaining > 0L) {
+            if (cancelledIds.contains(id)) throw IOException("Download cancelled")
+            val step = remaining.coerceAtMost(RETRY_POLL_STEP_MS)
+            try {
+                Thread.sleep(step)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("Download interrupted", interrupted)
+            }
+            remaining -= step
+        }
+    }
+
     fun clear(id: Int) {
         cancelledIds.remove(id)
         calls.remove(id)
@@ -400,8 +419,11 @@ private class ApkMirrorChallengeRequired(
 private class RetryableDownloadException(message: String) : IOException(message)
 private class NonRetryableDownloadException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-private const val MAX_DOWNLOAD_RETRIES = 2
-private const val RETRY_BACKOFF_BASE_MS = 800L
+private const val MAX_DOWNLOAD_RETRIES = 4
+private const val RETRY_BACKOFF_BASE_MS = 1_500L
+private const val RETRY_BACKOFF_MAX_MS = 12_000L
+private const val RETRY_POLL_STEP_MS = 100L
+private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
 private val RETRYABLE_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
 
 private const val APKMIRROR_BASE_URL = "https://www.apkmirror.com"
@@ -446,4 +468,4 @@ internal fun InputStream.copyToWithProgress(
     return copied
 }
 
-private const val PROGRESS_UPDATE_INTERVAL_NANOS = 100_000_000L
+private const val PROGRESS_UPDATE_INTERVAL_NANOS = 200_000_000L

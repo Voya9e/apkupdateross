@@ -1,11 +1,14 @@
 package com.apkupdateross.worker
 
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.os.Build
 import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -18,6 +21,7 @@ import com.apkupdateross.data.ui.updateComparator
 import com.apkupdateross.prefs.Prefs
 import com.apkupdateross.repository.UpdatesRepository
 import com.apkupdateross.util.AppInstallExecutor
+import com.apkupdateross.util.Downloader
 import com.apkupdateross.util.InstallExecutionResult
 import com.apkupdateross.util.InstallMethod
 import com.apkupdateross.util.InstallQueueManager
@@ -26,7 +30,10 @@ import com.apkupdateross.util.UpdatesNotification
 import com.apkupdateross.util.millisUntilHour
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.lastOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -81,6 +88,7 @@ class UpdatesWorker(
     private val updatesRepository: UpdatesRepository by inject()
     private val notification: UpdatesNotification by inject()
     private val installer: SessionInstaller by inject()
+    private val downloader: Downloader by inject()
     private val installExecutor: AppInstallExecutor by inject()
     private val installQueueManager: InstallQueueManager by inject()
 
@@ -132,12 +140,37 @@ class UpdatesWorker(
             var failedCount = 0
 
             if (autoInstallRequested && connectionAllowsInstall && shizukuAvailable) {
-                for (update in updates) {
-                    if (update.source == FourPdaSource || update.downloadChoices.size > 1) continue
+                val eligible = updates.filterNot { it.source == FourPdaSource || it.downloadChoices.size > 1 }
+                for ((index, update) in eligible.withIndex()) {
+                    try {
+                        setForeground(createForegroundInfo(update.name, (eligible.size - index - 1).coerceAtLeast(0)))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Unable to promote UpdatesWorker to foreground; continuing in background", error)
+                    }
                     val outcome = installQueueManager.tryWorkerTransfer {
-                        withTimeoutOrNull(5 * 60 * 1000L) {
-                            downloadAndInstallSilently(update, mode)
-                        } ?: Pair(false, "Timed out")
+                        var completed = false
+                        try {
+                            withTimeoutOrNull(15 * 60 * 1000L) {
+                                coroutineScope {
+                                    val cancelHook = launch {
+                                        try {
+                                            awaitCancellation()
+                                        } finally {
+                                            if (!completed) downloader.cancel(update.id)
+                                        }
+                                    }
+                                    try {
+                                        downloadAndInstallSilently(update, mode).also { completed = true }
+                                    } finally {
+                                        cancelHook.cancel()
+                                    }
+                                }
+                            } ?: Pair(false, "Timed out")
+                        } finally {
+                            downloader.clear(update.id)
+                        }
                     } ?: return Result.retry()
                     prefs.appendInstallHistory(
                         InstallHistoryEntry(
@@ -191,6 +224,25 @@ class UpdatesWorker(
                 notification.showCheckFailedNotification()
             }
             if (retryable) Result.retry() else Result.failure()
+        }
+    }
+
+    private fun createForegroundInfo(appName: String, queuedCount: Int): ForegroundInfo {
+        val progressNotification = notification.buildInstallProgressNotification(
+            appName = appName,
+            progress = 0,
+            max = 100,
+            indeterminate = true,
+            queuedCount = queuedCount
+        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(
+                UpdatesNotification.WORKER_FOREGROUND_NOTIFICATION_ID,
+                progressNotification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            ForegroundInfo(UpdatesNotification.WORKER_FOREGROUND_NOTIFICATION_ID, progressNotification)
         }
     }
 

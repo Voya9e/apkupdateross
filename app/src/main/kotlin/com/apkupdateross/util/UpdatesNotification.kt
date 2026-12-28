@@ -23,6 +23,7 @@ class UpdatesNotification(private val context: Context) {
 	companion object {
 		const val UpdateAction = "updateAction"
 		const val INSTALL_FOREGROUND_NOTIFICATION_ID = 46
+		const val WORKER_FOREGROUND_NOTIFICATION_ID = 47
 
 		private const val UPDATE_NOTIFICATION_ID = 42
 		private const val AUTO_INSTALL_SUCCESS_ID = 43

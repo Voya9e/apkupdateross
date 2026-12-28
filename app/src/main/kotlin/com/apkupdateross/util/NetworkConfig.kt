@@ -50,6 +50,17 @@ fun dynamicTimeoutInterceptor(timeoutSecondsProvider: () -> Int): Interceptor = 
 		.proceed(chain.request())
 }
 
+fun dynamicDownloadTimeoutInterceptor(timeoutSecondsProvider: () -> Int): Interceptor = Interceptor { chain ->
+	val rawSec = timeoutSecondsProvider()
+	val readSec = rawSec.coerceIn(60, 300)
+	val connectSec = (rawSec / 2).coerceIn(10, 60)
+	chain
+		.withConnectTimeout(connectSec, TimeUnit.SECONDS)
+		.withReadTimeout(readSec, TimeUnit.SECONDS)
+		.withWriteTimeout(connectSec, TimeUnit.SECONDS)
+		.proceed(chain.request())
+}
+
 fun dynamicProxySelector(configProvider: () -> ProxyConfig): ProxySelector = object : ProxySelector() {
 	override fun select(uri: URI?): List<Proxy> {
 		val config = configProvider()
