@@ -80,9 +80,15 @@ class InstallForegroundService : Service(), KoinComponent {
 		}
 		val now = SystemClock.elapsedRealtime()
 		val running = snapshot.currentRunning
-		if (startedInForeground && running != null && running.update.id != lastActiveTaskId) {
-			lastActiveTaskId = running.update.id
-			acquireOrRefreshLocks()
+		if (startedInForeground) {
+			if (running != null && !running.awaitingResult) {
+				if (running.update.id != lastActiveTaskId) {
+					lastActiveTaskId = running.update.id
+					acquireOrRefreshLocks()
+				}
+			} else {
+				releaseLocks()
+			}
 		}
 		val percent = if (running != null && running.total > 0L) {
 			((running.progress * 100L) / running.total).toInt().coerceIn(0, 100)
@@ -140,7 +146,11 @@ class InstallForegroundService : Service(), KoinComponent {
 				)
 			}
 			startedInForeground = true
-			acquireOrRefreshLocks()
+			val activeRunning = queueManager.snapshot.value.currentRunning
+			if (activeRunning != null && !activeRunning.awaitingResult) {
+				lastActiveTaskId = activeRunning.update.id
+				acquireOrRefreshLocks()
+			}
 			queueManager.serviceReady()
 		}.onFailure { error ->
 			releaseLocks()

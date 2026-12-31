@@ -22,3 +22,4 @@
 -dontwarn org.slf4j.**
 -dontwarn com.github.junrar.**
 -keep class com.apkupdateross.util.InstallJournal$Entry { *; }
+-keep enum com.apkupdateross.util.InstallMethod { *; }

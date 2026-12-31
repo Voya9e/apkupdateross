@@ -707,7 +707,9 @@ class UpdatesViewModel(
 				throw cancelled
 			} catch (error: Exception) {
 				Log.e("UpdatesViewModel", "Download failed", error)
-				snackBar.snackBar(message = TextSnack(stringer.get(R.string.download_failure_cant_download)))
+				val message = error.localizedMessage?.takeIf { it.isNotBlank() }
+					?: stringer.get(R.string.download_failure_cant_download)
+				snackBar.snackBar(message = TextSnack(message))
 			}
 		}
 	}
