@@ -460,4 +460,18 @@
     <string name="install_timeout">安裝逾時，請核對已安裝版本後重試。</string>
     <string name="install_interrupted">%1$s 的安裝已中斷。要檢查版本並重試嗎？</string>
     <string name="install_keep_open">背景服務無法使用，請保持應用程式在前景直到工作完成。</string>
+    <string name="hide_updates_from_source">隱藏來自 %1$s 的更新</string>
+    <string name="allow_only_source_updates">僅從 %1$s 更新</string>
+    <string name="ignored_app_source_toast">已為 %2$s 隱藏來自 %1$s 的更新</string>
+    <string name="only_app_source_toast">%1$s 將僅從 %2$s 更新</string>
+    <string name="card_action_sources">來源</string>
+    <string name="card_action_only_source">僅 %1$s</string>
+    <string name="card_action_sources_filtered">來源 (-%1$d)</string>
+    <string name="app_sources_dialog_title">更新來源</string>
+    <string name="app_sources_dialog_desc">取消勾選以隱藏此應用程式的對應來源，或點擊「僅此」只保留單一來源。</string>
+    <string name="app_sources_only_active">僅來自 %1$s（其餘來源已隱藏）</string>
+    <string name="app_sources_only_button">僅此</string>
+    <string name="app_sources_reset">重設</string>
+    <string name="ignored_sources_section">來源過濾</string>
+    <string name="ignored_sources_summary">已隱藏：%1$s</string>
 </resources>

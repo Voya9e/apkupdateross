@@ -478,4 +478,18 @@
     <string name="install_timeout">Время установки истекло. Проверьте установленную версию перед повтором.</string>
     <string name="install_interrupted">Установка %1$s прервана. Проверить версию и повторить попытку?</string>
     <string name="install_keep_open">Фоновая служба недоступна. Не закрывайте приложение до завершения операции.</string>
+    <string name="hide_updates_from_source">Скрыть обновления из %1$s</string>
+    <string name="allow_only_source_updates">Оставить только %1$s</string>
+    <string name="ignored_app_source_toast">Обновления из %1$s для %2$s скрыты</string>
+    <string name="only_app_source_toast">Для %1$s оставлен только %2$s</string>
+    <string name="card_action_sources">Источники</string>
+    <string name="card_action_only_source">Только %1$s</string>
+    <string name="card_action_sources_filtered">Источники (-%1$d)</string>
+    <string name="app_sources_dialog_title">Источники обновлений</string>
+    <string name="app_sources_dialog_desc">Снимите галочки с ненужных источников или нажмите «Только» у нужного магазина.</string>
+    <string name="app_sources_only_active">Только из %1$s (остальные скрыты)</string>
+    <string name="app_sources_only_button">Только</string>
+    <string name="app_sources_reset">Сбросить</string>
+    <string name="ignored_sources_section">Фильтры источников</string>
+    <string name="ignored_sources_summary">Скрыты: %1$s</string>
 </resources>

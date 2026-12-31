@@ -504,4 +504,18 @@
     <string name="install_timeout">Installation timed out. Check the installed version before retrying.</string>
     <string name="install_interrupted">Installation of %1$s was interrupted. Check the version and retry?</string>
     <string name="install_keep_open">Background service unavailable. Keep the app open until the transfer finishes.</string>
+    <string name="hide_updates_from_source">Hide updates from %1$s</string>
+    <string name="allow_only_source_updates">Only update from %1$s</string>
+    <string name="ignored_app_source_toast">Hidden %1$s updates for %2$s</string>
+    <string name="only_app_source_toast">%1$s will only update from %2$s</string>
+    <string name="card_action_sources">Sources</string>
+    <string name="card_action_only_source">Only %1$s</string>
+    <string name="card_action_sources_filtered">Sources (-%1$d)</string>
+    <string name="app_sources_dialog_title">Update sources</string>
+    <string name="app_sources_dialog_desc">Uncheck sources to hide them for this app, or tap Only to allow a single source.</string>
+    <string name="app_sources_only_active">Only from %1$s (all other sources hidden)</string>
+    <string name="app_sources_only_button">Only</string>
+    <string name="app_sources_reset">Reset</string>
+    <string name="ignored_sources_section">Source filters</string>
+    <string name="ignored_sources_summary">Hidden: %1$s</string>
 </resources>

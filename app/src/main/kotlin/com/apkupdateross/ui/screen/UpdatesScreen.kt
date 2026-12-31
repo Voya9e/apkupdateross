@@ -563,7 +563,9 @@ private fun UpdateGridEntry(
 				onUpdateIgnore = { viewModel.ignoreVersion(it) },
 				onUpdateOpenPage = { viewModel.openSourcePage(it, handler) },
 				onUpdateClick = { installAction(it) },
-				onIgnoreApp = { viewModel.ignoreApp(update.packageName, update.name) }
+				onIgnoreApp = { viewModel.ignoreApp(update.packageName, update.name) },
+				onIgnoreAppSource = { viewModel.ignoreAppSource(it) },
+				onAllowOnlyAppSource = { viewModel.allowOnlyAppSource(it) }
 			)
 		} else {
 			UpdateItem(
@@ -577,6 +579,8 @@ private fun UpdateGridEntry(
 				pinnedSourceName = pinnedSourceName,
 				onTogglePinSource = { viewModel.togglePinSource(it) },
 				onIgnoreApp = { viewModel.ignoreApp(it.packageName, it.name) },
+				onIgnoreAppSource = { viewModel.ignoreAppSource(it) },
+				onAllowOnlyAppSource = { viewModel.allowOnlyAppSource(it) },
 				defaultExpanded = expandCardsByDefault,
 				showWhatsNewCollapsed = showWhatsNewOnCards
 			)
